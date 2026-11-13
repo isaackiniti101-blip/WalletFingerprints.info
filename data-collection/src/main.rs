@@ -1,5 +1,7 @@
 mod analysis;
 mod lookup;
+mod rpc;
+mod update;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -24,11 +26,17 @@ use duckdb::{Connection, params};
 use rayon::prelude::*;
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
+/// Deserializes from the `chain` names Bitcoin Core's RPC reports.
+#[derive(Debug, Clone, Copy, ValueEnum, serde::Deserialize)]
 enum CliChainType {
+    #[serde(rename = "main")]
     Mainnet,
+    // There is no testnet4 variant; only `update`'s temporary scan file records it.
+    #[serde(rename = "test", alias = "testnet4")]
     Testnet,
+    #[serde(rename = "signet")]
     Signet,
+    #[serde(rename = "regtest")]
     Regtest,
 }
 
@@ -69,6 +77,8 @@ enum Command {
     Start(StartArgs),
     /// Continue an unfinished scan where its last commit left off.
     Resume(ResumeArgs),
+    /// Scan blocks after an existing fingerprints.json and write the merged result.
+    Update(update::UpdateArgs),
     /// Print the normalized feature column schema as JSON.
     Schema,
     /// Print a txid's fingerprint facets from bitcoind's RPC as JSON.
@@ -128,6 +138,7 @@ fn run() -> Result<(), String> {
     match Cli::parse().command {
         Command::Start(args) => run_start(args),
         Command::Resume(args) => run_resume(args),
+        Command::Update(args) => update::update(args),
         Command::Schema => {
             let schema = schema();
             println!(
@@ -1086,7 +1097,7 @@ mod tests {
     }
 
     /// Fresh path for one test's scan file; tests run in parallel, so each uses its own name.
-    fn db_path(name: &str) -> PathBuf {
+    pub(crate) fn db_path(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join("kp_duckdb_test");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("{name}.duckdb"));
@@ -1095,7 +1106,7 @@ mod tests {
         path
     }
 
-    fn range(start_height: i32, end_height: i32) -> ScanRange {
+    pub(crate) fn range(start_height: i32, end_height: i32) -> ScanRange {
         ScanRange {
             chain: CliChainType::Regtest,
             start_height,
@@ -1109,7 +1120,7 @@ mod tests {
     }
 
     /// Feed blocks `from` down to `to`, the way `walk` drives the sink.
-    fn feed(sink: &mut DuckDbSink, from: i32, to: i32) {
+    pub(crate) fn feed(sink: &mut DuckDbSink, from: i32, to: i32) {
         let columns = &schema_ref().columns;
         for height in (to..=from).rev() {
             let n = rows_in(height);
