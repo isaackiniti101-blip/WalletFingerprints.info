@@ -35,7 +35,15 @@
         scan = pkgs.rustPlatform.buildRustPackage {
           pname = "scan";
           version = "0.1.0";
-          src = ./.;
+          # `update.rs` includes ../etl/fingerprints.sql at compile time.
+          src = pkgs.lib.fileset.toSource {
+            root = ../.;
+            fileset = pkgs.lib.fileset.unions [
+              ./.
+              ../etl/fingerprints.sql
+            ];
+          };
+          sourceRoot = "source/data-collection";
           cargoLock = {
             lockFile = ./Cargo.lock;
             allowBuiltinFetchGit = true;

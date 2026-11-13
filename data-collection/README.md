@@ -36,6 +36,48 @@ Rows are committed in batches of whole blocks, together with a `blocks` row per
 block, so a killed run loses at most the work since its last commit (about
 122,880 rows or 60 seconds).
 
+## Updating fingerprints.json
+
+```bash
+# add blocks after the file's window, up to height 870000
+cargo run --release -- update fingerprints.json new.json --rpc-auth-file ~/.bitcoin/.cookie --update-end 870000
+
+# omit --update-end to stop at tip - 5
+# --rpc-url defaults to http://127.0.0.1:8332
+```
+
+`--rpc-auth-file` is the node's cookie or, where the job cannot read the node's
+data directory, a file holding `user:password` for an `rpcauth` user. Credentials
+are only read from a file so they never show in `ps` or shell history. `update`
+only needs three read-only calls, so restrict that user:
+
+```
+rpcauth=fingerprints:<salt>$<hash>
+rpcwhitelist=fingerprints:getblockchaininfo,getblockhash,getblock
+```
+
+Each RPC call times out after `--rpc-timeout` seconds (default 120).
+
+`update` reads blocks over RPC from a running node, with `getblock` at verbosity 3,
+so the node must keep the undo data for the new blocks (Bitcoin Core 23 or later).
+It reads `window.end_height` from the existing file and scans from the next
+block up to `--update-end` into `<output>.scan.duckdb`. That file is cleared
+before the scan, so a killed run never blocks the next one, and deleted after.
+It aggregates those blocks with `etl/fingerprints.sql`, adds the counts to the
+file's per-fingerprint counts, re-ranks the ids, and extends the window. The
+result is written to the output path, overwriting it. With no new blocks it
+writes the file unchanged and succeeds.
+
+Stopping 5 blocks below the tip keeps reorgs out of the file in practice. As a
+backstop, the file records `window.end_hash`, and `update` refuses to run if the
+node's block at `end_height` has a different hash, since the counts cannot be
+unwound and the file has to be rebuilt. Files written before `end_hash` existed
+get a warning instead. Each fetched block must build on the previous one, so a
+reorg during the scan fails the run. Nothing checks that the node is on the same
+network as the existing file. The output is written to a unique temporary file
+beside the output and renamed into place, so updating a file in place will not
+leave a partial write.
+
 ## Tables
 
 - `scan`: chain, start and end height, DuckDB version, start time.
