@@ -12,6 +12,9 @@
 -- `state` joins the facets with `|` in this order: version, seq, lock,
 -- sighash, family, lowr, data, input_order, output_order. Sighash suffixes can contain `|`, so readers
 -- split `state` from both ends.
+--
+-- data-collection/src/analysis/facets.rs applies the same facet rules to one
+-- tx, so a change here must be made there too.
 
 WITH
 done AS (

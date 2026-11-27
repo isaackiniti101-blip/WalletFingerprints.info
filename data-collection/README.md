@@ -55,3 +55,19 @@ SELECT * FROM txs WHERE block_height BETWEEN 800000 AND 809999;
 
 The `duckdb` crate is pinned to an exact version because a crashed run's WAL must
 be replayed by the DuckDB version that wrote it.
+
+## One transaction
+
+`analyze` prints the website's fingerprint facets for one tx, without the
+kernel or a scan file. It reads bitcoind's `getrawtransaction` verbosity 2
+result and the height the tx's locktime is judged against:
+
+```bash
+bitcoin-cli getrawtransaction TXID 2 \
+  | jq '{tx: ., block_height: 800000}' \
+  | cargo run --release -- analyze
+```
+
+Every input needs `vin[].prevout`, which bitcoind only fills in for confirmed
+txs. Coinbase txs are rejected. The facets follow the rules of
+`etl/fingerprints.sql`.
