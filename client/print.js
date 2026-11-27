@@ -2,6 +2,7 @@
    with sets joined by "+". Display names are applied only when rendering. */
 
 const FINGERPRINTS_URL = "https://dolos.media.mit.edu/fingerprints.json";
+const LOOKUP_URL = "https://dolos.media.mit.edu/api/tx/";
 
 const FACETS = [
   ["version", "Version"],

@@ -947,6 +947,7 @@ function writeUrl() {
   if (join !== "and") q.set("join", join);
   if (LADDER[depth].key) q.set("depth", LADDER[depth].key);
   path.forEach((step) => q.append("path", step.key));
+  if (shownTx && shownTx.view === viewKey()) q.set("tx", shownTx.txid);
   const query = q.toString();
   const search = query && `?${query}`;
   if (search !== location.search)
@@ -971,7 +972,89 @@ function readUrl() {
     .filter((step) => named.includes(step.key) && filters[step.key].size === 1)
     .map((step) => ({ key: step.key, value: [...filters[step.key]][0] }));
   setJoin(q.get("join") === "or" ? "or" : "and");
+  const tx = (q.get("tx") || "").toLowerCase();
+  if (/^[0-9a-f]{64}$/.test(tx)) {
+    document.getElementById("tx-id").value = tx;
+    findTx(tx);
+  }
 }
+
+const TX_ERRORS = {
+  400: "Not a valid txid",
+  404: "Transaction not found",
+  422: "Coinbase transactions have no fingerprint",
+  503: "Lookup unavailable right now",
+};
+
+// The txid whose fingerprint the view shows; writeUrl keeps it while the view is unchanged.
+let shownTx = null;
+
+function viewKey() {
+  return JSON.stringify([depth, path, FACETS.map(([k]) => [...filters[k]])]);
+}
+
+/* Walks the ladder the way clicking each level would, setting the path and
+   filters to the tx's facets. Stops at the first level where no transaction
+   in the window shares the tx's value. Returns whether all facets matched. */
+function showFingerprint(fp) {
+  FACETS.forEach(([k]) => filters[k].clear());
+  path = [];
+  join = "and";
+  document.getElementById("join-and").classList.add("on");
+  document.getElementById("join-or").classList.remove("on");
+  depth = 1;
+  for (const step of LADDER.slice(1, -1)) {
+    path.push({ key: step.key, value: fp[step.key] });
+    filters[step.key].add(fp[step.key]);
+    if (!payload.fingerprints.some(passes)) {
+      path.pop();
+      filters[step.key].clear();
+      break;
+    }
+    depth += 1;
+  }
+  mode = "zoom";
+  hover = null;
+  layout({ animate: true });
+  const exact = depth === LADDER.length - 1;
+  if (exact) {
+    hover = groups[0] || null;
+    renderReadout();
+  }
+  return exact;
+}
+
+async function findTx(txid) {
+  const status = document.getElementById("tx-status");
+  status.textContent = "";
+  let res, body;
+  try {
+    res = await fetch(LOOKUP_URL + encodeURIComponent(txid));
+    body = await res.json();
+  } catch {
+    status.textContent = TX_ERRORS[503];
+    return;
+  }
+  if (!res.ok) {
+    status.textContent = TX_ERRORS[res.status] || TX_ERRORS[503];
+    return;
+  }
+  if (!showFingerprint(body.fingerprint))
+    status.textContent =
+      "No transactions in the collected window share this fingerprint";
+  shownTx = { txid, view: viewKey() };
+  writeUrl();
+}
+
+document.getElementById("tx-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const txid = document.getElementById("tx-id").value.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(txid)) {
+    document.getElementById("tx-status").textContent = TX_ERRORS[400];
+    return;
+  }
+  findTx(txid);
+});
 
 function turnPage(dir) {
   page = Math.max(0, Math.min(pages.length - 1, page + dir));

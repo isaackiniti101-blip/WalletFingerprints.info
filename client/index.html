@@ -122,6 +122,21 @@
     </section>
     -->
         <section>
+          <p class="kicker">How unique is your wallet?</p>
+          <form id="tx-form">
+            <input
+              id="tx-id"
+              type="text"
+              placeholder="txid"
+              aria-label="txid"
+              spellcheck="false"
+              autocomplete="off"
+            />
+            <button type="submit">Find</button>
+          </form>
+          <p class="note" id="tx-status" role="status"></p>
+        </section>
+        <section>
           <p class="kicker">
             Filter <button type="button" id="reset">Reset</button>
           </p>

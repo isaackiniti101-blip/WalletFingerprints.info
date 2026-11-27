@@ -439,11 +439,13 @@ dd {
   font-size: 12px;
 }
 
-#label-form {
+#label-form,
+#tx-form {
   display: flex;
   gap: 6px;
 }
-#label-form input {
+#label-form input,
+#tx-form input {
   flex: 1;
   background: var(--bg);
   color: var(--ink);
@@ -454,6 +456,7 @@ dd {
     sans-serif;
 }
 #label-form button,
+#tx-form button,
 .facet button,
 .label button {
   background: transparent;
@@ -465,10 +468,12 @@ dd {
     monospace;
   cursor: pointer;
 }
-#label-form button {
+#label-form button,
+#tx-form button {
   padding: 0 8px;
 }
 #label-form button:hover,
+#tx-form button:hover,
 .facet button:hover {
   border-color: var(--dim);
 }
