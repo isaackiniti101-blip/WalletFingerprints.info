@@ -1,9 +1,14 @@
 {
-  description = "Caddy server for the latest wallet fingerprints.json";
+  description = "Caddy server for the latest wallet fingerprints.json and txid lookups";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   inputs.treefmt-nix = {
     url = "github:numtide/treefmt-nix";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
+  # Provides `analyze` for the lookup script.
+  inputs.data-collection = {
+    url = "path:../data-collection";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
@@ -12,6 +17,7 @@
       self,
       nixpkgs,
       treefmt-nix,
+      data-collection,
       ...
     }:
     let
@@ -27,6 +33,7 @@
         (treefmt-nix.lib.evalModule pkgs {
           projectRootFile = "flake.nix";
           programs.nixfmt.enable = true;
+          programs.ruff-format.enable = true;
           settings.formatter.caddy = {
             command = "${pkgs.bash}/bin/bash";
             options = [
@@ -53,6 +60,13 @@
           plugins = [ "github.com/mholt/caddy-ratelimit@v0.1.1-0.20260612195517-5625512f24f6" ];
           hash = "sha256-lJOVCCLLVOnewSELRr6gzrRryFYeXbpCyOiGumSZ1dc=";
         };
+        lookup = pkgs.writeShellApplication {
+          name = "lookup";
+          runtimeEnv.ANALYZE_BIN =
+            pkgs.lib.getExe
+              data-collection.packages.${pkgs.stdenv.hostPlatform.system}.scan;
+          text = ''exec ${pkgs.lib.getExe pkgs.python3} -I ${./lookup/lookup.py} "$@"'';
+        };
         default = self.packages.${pkgs.stdenv.hostPlatform.system}.caddy;
       });
 
@@ -66,6 +80,11 @@
 
       checks = forAllSystems (pkgs: {
         formatting = (treefmtFor pkgs).check self;
+        lookup = pkgs.runCommand "lookup-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+          cd ${./lookup}
+          python3 -B -m unittest -v test_lookup
+          touch $out
+        '';
         caddyfile =
           pkgs.runCommand "caddyfile-validate"
             {
