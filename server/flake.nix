@@ -57,8 +57,11 @@
       packages = forAllSystems (pkgs: {
         # Keep the plugin version in sync with the Dockerfile.
         caddy = pkgs.caddy.withPlugins {
-          plugins = [ "github.com/mholt/caddy-ratelimit@v0.1.1-0.20260612195517-5625512f24f6" ];
-          hash = "sha256-lJOVCCLLVOnewSELRr6gzrRryFYeXbpCyOiGumSZ1dc=";
+          plugins = [
+            "github.com/mholt/caddy-ratelimit@v0.1.1-0.20260612195517-5625512f24f6"
+            "github.com/aksdb/caddy-cgi/v2@v2.2.7"
+          ];
+          hash = "sha256-WuBh4x/0nWtXlpFyam9InZYQ9WsoCNa3KZc6qw2zbgg=";
         };
         lookup = pkgs.writeShellApplication {
           name = "lookup";
