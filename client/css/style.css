@@ -457,6 +457,7 @@ dd {
 }
 #label-form button,
 #tx-form button,
+#tx-confirm button,
 .facet button,
 .label button {
   background: transparent;
@@ -474,6 +475,7 @@ dd {
 }
 #label-form button:hover,
 #tx-form button:hover,
+#tx-confirm button:hover,
 .facet button:hover {
   border-color: var(--dim);
 }
@@ -707,4 +709,28 @@ body.graph {
   display: block;
   height: 100%;
   background: var(--bone);
+}
+
+#tx-confirm {
+  max-width: 360px;
+  padding: 16px;
+  background: var(--bg-2);
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+#tx-confirm::backdrop {
+  background: rgb(0 0 0 / 0.6);
+}
+#tx-confirm p {
+  margin: 0 0 14px;
+  font-size: 14px;
+  line-height: 1.4;
+}
+#tx-confirm button {
+  padding: 6px 12px;
+}
+#tx-confirm form {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
 }

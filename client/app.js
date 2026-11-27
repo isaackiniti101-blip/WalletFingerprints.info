@@ -1024,9 +1024,24 @@ function showFingerprint(fp) {
   return exact;
 }
 
+// Resolves true only when the user picks Continue; Esc and Cancel resolve false.
+function confirmSend() {
+  const dialog = document.getElementById("tx-confirm");
+  dialog.returnValue = "";
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener(
+      "close",
+      () => resolve(dialog.returnValue === "continue"),
+      { once: true },
+    );
+  });
+}
+
 async function findTx(txid) {
   const status = document.getElementById("tx-status");
   status.textContent = "";
+  if (!(await confirmSend())) return;
   let res, body;
   try {
     res = await fetch(LOOKUP_URL + encodeURIComponent(txid));
