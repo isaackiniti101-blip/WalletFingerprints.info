@@ -48,6 +48,9 @@
           dontUseCmakeConfigure = true;
           # Boost 1.91 multi_index rejects Bitcoin Core's mempool indices.
           buildInputs = [ pkgs.boost189 ];
+          # The regtest integration tests spawn bitcoind on localhost.
+          nativeCheckInputs = [ pkgs.bitcoind ];
+          __darwinAllowLocalNetworking = true;
           meta.mainProgram = "Wallet-Fingerprint-Data-Collection";
         };
         default = self.packages.${pkgs.stdenv.hostPlatform.system}.scan;
@@ -57,6 +60,7 @@
         default = pkgs.mkShell {
           inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.scan ];
           packages = [
+            pkgs.bitcoind
             pkgs.clippy
             pkgs.rustfmt
           ];
