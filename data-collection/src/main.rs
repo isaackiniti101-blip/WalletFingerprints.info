@@ -958,7 +958,18 @@ fn analyze_block(
         prevouts.push(prevouts_from_kernel_coins(coin_pairs)?);
     }
 
-    let block_ctxs = build_cpfp_context(&txs);
+    analyze_txs(height, block_hash, &txs, &prevouts, sink)
+}
+
+/// Analyze a block's txs, with `prevouts[i]` the outputs spent by `txs[i]`, into `sink`.
+fn analyze_txs(
+    height: i32,
+    block_hash: String,
+    txs: &[bitcoin::Transaction],
+    prevouts: &[Vec<bitcoin::TxOut>],
+    sink: &mut dyn RowSink,
+) -> Result<BlockOutcome, String> {
+    let block_ctxs = build_cpfp_context(txs);
 
     // Analysis is pure over owned data, so it fans out across the block's txs.
     // `collect` keeps rows in block order. Coinbase txs are built by pool
