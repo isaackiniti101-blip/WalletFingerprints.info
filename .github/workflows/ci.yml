@@ -29,6 +29,8 @@ jobs:
       # client has no package, only the formatting check.
       - if: matrix.dir != 'client'
         run: nix build -L
+      - if: matrix.dir == 'data-collection'
+        run: nix develop -c sh -c 'BITCOIND=$(command -v bitcoind) cargo test --locked --test update -- --ignored'
 
   lint:
     strategy:
