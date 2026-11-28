@@ -1,7 +1,7 @@
 mod analysis;
+mod lookup;
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -71,11 +71,11 @@ enum Command {
     Resume(ResumeArgs),
     /// Print the normalized feature column schema as JSON.
     Schema,
-    /// Print the fingerprint facets of one tx read from stdin as JSON.
+    /// Print a txid's fingerprint facets from bitcoind's RPC as JSON.
     ///
-    /// Input is `{"tx": <getrawtransaction verbosity 2 result>, "block_height": N}`,
-    /// with `vin[].prevout` set for every input.
-    Analyze,
+    /// Under CGI it takes the txid from the last segment of `PATH_INFO` and
+    /// writes an HTTP response instead.
+    Lookup { txid: Option<String> },
 }
 
 /// Where the node's data and the scan file live. Machine paths, so they are
@@ -137,29 +137,23 @@ fn run() -> Result<(), String> {
             );
             Ok(())
         }
-        Command::Analyze => {
-            let mut input = String::new();
-            std::io::stdin()
-                .read_to_string(&mut input)
-                .map_err(|e| format!("read stdin: {e}"))?;
-            let facets = analyze_json(&input)?;
+        Command::Lookup { txid } => {
+            if std::env::var_os("GATEWAY_INTERFACE").is_some() {
+                lookup::cgi();
+                return Ok(());
+            }
+            let txid = txid.ok_or("usage: lookup TXID")?;
+            let body = lookup::lookup(&txid.to_lowercase()).map_err(|f| f.to_string())?;
             println!(
                 "{}",
-                serde_json::to_string(&facets).map_err(|e| format!("serialize facets: {e}"))?
+                serde_json::to_string_pretty(&body).map_err(|e| format!("serialize: {e}"))?
             );
             Ok(())
         }
     }
 }
 
-/// `analyze` input: bitcoind's verbose tx plus the height its locktime is judged against.
-#[derive(Debug, Deserialize)]
-struct AnalyzeInput {
-    tx: VerboseTx,
-    block_height: i32,
-}
-
-/// The parts of a `getrawtransaction` verbosity 2 result that `analyze` reads.
+/// The parts of a `getrawtransaction` verbosity 2 result that [`analyze_verbose`] reads.
 #[derive(Debug, Deserialize)]
 struct VerboseTx {
     hex: String,
@@ -184,23 +178,23 @@ struct VerboseScript {
     hex: String,
 }
 
-fn analyze_json(input: &str) -> Result<Facets, String> {
-    let input: AnalyzeInput =
-        serde_json::from_str(input).map_err(|e| format!("parse input: {e}"))?;
-    let bytes = hex::decode(&input.tx.hex).map_err(|e| format!("tx hex: {e}"))?;
+/// Fingerprint facets of `verbose`, with its locktime judged against `block_height`.
+///
+/// Every input needs `vin[].prevout`.
+fn analyze_verbose(verbose: &VerboseTx, block_height: i32) -> Result<Facets, String> {
+    let bytes = hex::decode(&verbose.hex).map_err(|e| format!("tx hex: {e}"))?;
     let tx = bitcoin_tx_from_bytes(&bytes)?;
     if tx.is_coinbase() {
         return Err("coinbase txs have no fingerprint".into());
     }
-    if input.tx.vin.len() != tx.input.len() {
+    if verbose.vin.len() != tx.input.len() {
         return Err(format!(
             "{} vin entries for {} inputs",
-            input.tx.vin.len(),
+            verbose.vin.len(),
             tx.input.len()
         ));
     }
-    let prevouts = input
-        .tx
+    let prevouts = verbose
         .vin
         .iter()
         .enumerate()
@@ -220,13 +214,7 @@ fn analyze_json(input: &str) -> Result<Facets, String> {
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let analysis = analyze_tx(
-        &tx,
-        &prevouts,
-        input.block_height,
-        "",
-        &BlockTxContext::default(),
-    )?;
+    let analysis = analyze_tx(&tx, &prevouts, block_height, "", &BlockTxContext::default())?;
     Ok(facets(&normalize_tx(&analysis)))
 }
 
@@ -1284,11 +1272,12 @@ mod tests {
     /// A Core wallet send from regtest: v2, RBF, anti-fee-sniping locktime one below the block.
     #[test]
     fn analyze_reads_verbose_tx() {
-        let input = r#"{"block_height": 102, "tx": {
+        let input = r#"{
             "hex": "020000000001013179f471ed8a44cd8e4e6772eccd94767593791937e7414c9472bb69ddfcc4390000000000fdffffff0200e1f5050000000016001443f78f9fb859267d13d5d6f67ed6366dc68debaa3f0e102401000000160014e94f1d40dd05446c22f5613c00d6d4130cba225a0247304402203147d621d5df19579f20345272a923b67b3fa618e5efa1a6f5e3ce27ca1f08d002203dec333a36510528e194bcd857e11dde2f1f59be212f629db19f0dc58a53414301210249cc1ee8c732327d4047f8fd8c6688baef5d3c79083a4f8454b69e866d407db765000000",
             "vin": [{"prevout": {"value": 50.00000000, "scriptPubKey": {"hex": "001443f78f9fb859267d13d5d6f67ed6366dc68debaa"}}}]
-        }}"#;
-        let f = analyze_json(input).unwrap();
+        }"#;
+        let analyze = |tx: &str| analyze_verbose(&serde_json::from_str(tx).unwrap(), 102);
+        let f = analyze(input).unwrap();
         assert_eq!(
             serde_json::to_value(&f).unwrap(),
             serde_json::json!({
@@ -1299,17 +1288,9 @@ mod tests {
         );
 
         let no_prevout = input.replace(r#"{"prevout": {"value": 50.00000000, "scriptPubKey": {"hex": "001443f78f9fb859267d13d5d6f67ed6366dc68debaa"}}}"#, "{}");
-        assert!(
-            analyze_json(&no_prevout)
-                .unwrap_err()
-                .contains("no prevout")
-        );
+        assert!(analyze(&no_prevout).unwrap_err().contains("no prevout"));
         let extra_vin = input.replace(r#""vin": [{"#, r#""vin": [{}, {"#);
-        assert!(
-            analyze_json(&extra_vin)
-                .unwrap_err()
-                .contains("2 vin entries")
-        );
+        assert!(analyze(&extra_vin).unwrap_err().contains("2 vin entries"));
     }
 
     /// bitcoind prints BTC with 8 decimals; values like 0.29 have no exact f64.

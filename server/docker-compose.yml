@@ -2,7 +2,7 @@ services:
   caddy:
     build: ./
     restart: unless-stopped
-    # The lookup script runs in this container and reaches bitcoind's RPC on the host's 127.0.0.1.
+    # The lookup runs in this container and reaches bitcoind's RPC on the host's 127.0.0.1.
     network_mode: host
     environment:
       - DOMAIN=${DOMAIN}
@@ -16,7 +16,7 @@ services:
       - ./public:/srv:ro       # fingerprints.json, written by etl
       - caddy_data:/data       # ACME certificates
       - caddy_config:/config
-      # The lookup script and its Python and analyzer live in the Nix store.
+      # The lookup binary lives in the Nix store.
       - /nix/store:/nix/store:ro
       - ./lookup-result:/lookup:ro   # GC root from `nix build .#lookup -o lookup-result`
       # A directory, not the file: bitcoind writes a new cookie on every start.

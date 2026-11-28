@@ -56,18 +56,15 @@ SELECT * FROM txs WHERE block_height BETWEEN 800000 AND 809999;
 The `duckdb` crate is pinned to an exact version because a crashed run's WAL must
 be replayed by the DuckDB version that wrote it.
 
-## One transaction
+## Txid lookup
 
-`analyze` prints the website's fingerprint facets for one tx, without the
-kernel or a scan file. It reads bitcoind's `getrawtransaction` verbosity 2
-result and the height the tx's locktime is judged against:
+`lookup` prints one tx's fingerprint facets, confirmed or in the mempool, from
+bitcoind's RPC (`txindex=1`). Caddy runs it as a CGI script for `/api/tx/<txid>`.
 
 ```bash
-bitcoin-cli getrawtransaction TXID 2 \
-  | jq '{tx: ., block_height: 800000}' \
-  | cargo run --release -- analyze
+BITCOIN_RPC_URL=http://127.0.0.1:18443 BITCOIN_RPC_COOKIE=~/.bitcoin/regtest/.cookie \
+  cargo run --release -- lookup <txid>
 ```
 
-Every input needs `vin[].prevout`, which bitcoind only fills in for confirmed
-txs. Coinbase txs are rejected. The facets follow the rules of
-`etl/fingerprints.sql`.
+`BITCOIN_RPC_URL` defaults to `http://127.0.0.1:8332`. `BITCOIN_RPC_USER` and
+`BITCOIN_RPC_PASSWORD`, when both set, replace the cookie.

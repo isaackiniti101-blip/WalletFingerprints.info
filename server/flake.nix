@@ -6,7 +6,7 @@
     url = "github:numtide/treefmt-nix";
     inputs.nixpkgs.follows = "nixpkgs";
   };
-  # Provides `analyze` for the lookup script.
+  # Provides the `lookup` subcommand.
   inputs.data-collection = {
     url = "path:../data-collection";
     inputs.nixpkgs.follows = "nixpkgs";
@@ -33,7 +33,6 @@
         (treefmt-nix.lib.evalModule pkgs {
           projectRootFile = "flake.nix";
           programs.nixfmt.enable = true;
-          programs.ruff-format.enable = true;
           settings.formatter.caddy = {
             command = "${pkgs.bash}/bin/bash";
             options = [
@@ -65,10 +64,9 @@
         };
         lookup = pkgs.writeShellApplication {
           name = "lookup";
-          runtimeEnv.ANALYZE_BIN =
-            pkgs.lib.getExe
-              data-collection.packages.${pkgs.stdenv.hostPlatform.system}.scan;
-          text = ''exec ${pkgs.lib.getExe pkgs.python3} -I ${./lookup/lookup.py} "$@"'';
+          text = ''exec ${
+            pkgs.lib.getExe data-collection.packages.${pkgs.stdenv.hostPlatform.system}.scan
+          } lookup "$@"'';
         };
         default = self.packages.${pkgs.stdenv.hostPlatform.system}.caddy;
       });
@@ -83,11 +81,6 @@
 
       checks = forAllSystems (pkgs: {
         formatting = (treefmtFor pkgs).check self;
-        lookup = pkgs.runCommand "lookup-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-          cd ${./lookup}
-          python3 -B -m unittest -v test_lookup
-          touch $out
-        '';
         caddyfile =
           pkgs.runCommand "caddyfile-validate"
             {

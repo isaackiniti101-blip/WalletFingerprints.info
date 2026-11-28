@@ -1,7 +1,8 @@
 # Server
 
 Caddy, in Docker, serves `public/fingerprints.json` and answers
-`/api/tx/<txid>` by running the [lookup script](lookup/) once per request.
+`/api/tx/<txid>` by running data-collection's [`lookup`](../data-collection/README.md#txid-lookup)
+once per request.
 
 ## Deploy
 
@@ -9,8 +10,8 @@ Caddy, in Docker, serves `public/fingerprints.json` and answers
    its cookie, give it a cookie file in a directory of its own, such as
    `-rpccookiefile=/var/lib/bitcoind-cookie/.cookie`. Mounting the cookie file
    itself would keep the old one after a restart.
-2. Build the lookup script. The symlink is a GC root; the container runs the
-   script from the host's `/nix/store`.
+2. Build the lookup. The symlink is a GC root; the container runs it from the
+   host's `/nix/store`.
    ```bash
    nix build .#lookup -o lookup-result
    ```
@@ -26,7 +27,7 @@ Caddy, in Docker, serves `public/fingerprints.json` and answers
 4. `docker compose up -d --build`. Moving to host networking means recreating
    an existing container (`--force-recreate`), a short outage.
 
-Caddy uses host networking so the script reaches bitcoind on 127.0.0.1. That
+Caddy uses host networking so the lookup reaches bitcoind on 127.0.0.1. That
 also puts Caddy's admin API on the host's `localhost:2019`.
 
 Lookups answer 503 while bitcoind is down, for instance during a

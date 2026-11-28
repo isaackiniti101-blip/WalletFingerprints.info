@@ -22,7 +22,7 @@
 			events 60
 			window 1m
 		}
-		# Each lookup starts Python, the analyzer and several RPCs.
+		# Each lookup starts a process and several RPCs.
 		zone lookup {
 			match {
 				path /api/tx/*

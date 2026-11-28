@@ -1,5 +1,8 @@
 //! The website's fingerprint facets for one normalized tx.
 //!
+//! A facet is one tx property, such as its sequence or locktime shape, and the
+//! website groups txs into fingerprints by their values across all facets.
+//!
 //! Applies the `facets` rules of `etl/fingerprints.sql` to a single row, so a
 //! change to either must be made in both.
 
