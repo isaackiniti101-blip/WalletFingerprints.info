@@ -9,15 +9,14 @@ use std::process::{Command, Output};
 use harness::Regtest;
 use serde_json::{Value, json};
 
-/// Run `update prev out` against the node, authenticating with `auth_file`.
-fn update(node: &Regtest, prev: &Path, out: &Path, end: u32, auth_file: &Path) -> Output {
+/// Run `update prev out` against the node, authenticating with `cookie`.
+fn update(node: &Regtest, prev: &Path, out: &Path, end: u32, cookie: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_Wallet-Fingerprint-Data-Collection"))
         .arg("update")
         .arg(prev)
         .arg(out)
-        .args(["--rpc-url", &node.rpc_url()])
-        .arg("--rpc-auth-file")
-        .arg(auth_file)
+        .envs(node.rpc_env())
+        .env("BITCOIN_RPC_COOKIE", cookie)
         .args(["--update-end", &end.to_string()])
         .output()
         .expect("run update")
@@ -185,7 +184,7 @@ fn update_over_rpc_matches_single_pass() {
     let rejected = node.db("x.json");
     assert_fails_with(
         &update(&node, &whole, &rejected, second_end, &wrong),
-        "rejected the RPC credentials",
+        "status: 401",
     );
     assert!(!rejected.exists(), "failed update wrote {rejected:?}");
 

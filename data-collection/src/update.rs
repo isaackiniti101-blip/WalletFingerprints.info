@@ -8,15 +8,37 @@ use std::time::Duration;
 
 use clap::Parser;
 use duckdb::Connection;
+use jsonrpc::Client;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::analysis::schema_ref;
-use super::rpc::{self, Rpc};
-use super::{BlockOutcome, DuckDbSink, Progress, RowSink, ScanRange, analyze_txs};
+use super::lookup::{call, client};
+use super::{
+    BlockOutcome, CliChainType, DuckDbSink, Progress, RowSink, ScanRange, VerboseTx, analyze_txs,
+    decode_verbose,
+};
 
 /// Recent tip blocks omitted by default because they are most exposed to reorgs.
 const REORG_SAFETY_BLOCKS: i32 = 5;
+
+/// Time one RPC call may take. A verbosity-3 block runs to tens of MB.
+const RPC_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// `getblockchaininfo`, the fields the scan needs.
+#[derive(Deserialize)]
+struct ChainInfo {
+    chain: CliChainType,
+    /// Tip height.
+    blocks: i32,
+}
+
+/// `getblock` at verbosity 3: each tx with the outputs its inputs spend.
+#[derive(Deserialize)]
+struct RpcBlock {
+    previousblockhash: Option<String>,
+    tx: Vec<VerboseTx>,
+}
 
 #[derive(Debug, Parser)]
 pub(crate) struct UpdateArgs {
@@ -24,17 +46,6 @@ pub(crate) struct UpdateArgs {
     prev_path: PathBuf,
     /// Where to write the merged fingerprints.json. Overwritten if it exists.
     out_path: PathBuf,
-    /// Bitcoin Core RPC endpoint to read the new blocks from.
-    #[arg(long, default_value = "http://127.0.0.1:8332")]
-    rpc_url: String,
-    /// File whose first line is `user:password`: the node's cookie (e.g. `~/.bitcoin/.cookie`)
-    /// or credentials for an `rpcauth` user. Never taken as an argument, which `ps` would show.
-    #[arg(long)]
-    rpc_auth_file: PathBuf,
-    /// Seconds one RPC call may take, reading the reply included, before the run fails
-    /// instead of hanging on a stalled node.
-    #[arg(long, default_value_t = rpc::DEFAULT_TIMEOUT_SECS)]
-    rpc_timeout: u64,
     /// Last height to include. omit to stop at tip - 5.
     #[arg(long)]
     update_end: Option<u32>,
@@ -151,14 +162,10 @@ fn scan_new_blocks(
 ) -> Result<bool, String> {
     let (old_end, start) = next_height(old_end)?;
 
-    let rpc = Rpc::new(
-        &args.rpc_url,
-        &args.rpc_auth_file,
-        Duration::from_secs(args.rpc_timeout),
-    )?;
-    let info = rpc.chain_info()?;
+    let client = client(RPC_TIMEOUT)?;
+    let info: ChainInfo = call(&client, "getblockchaininfo", json!([]))?;
     check_tip_contains(info.blocks, old_end)?;
-    let old_end_hash = rpc.block_hash(old_end)?;
+    let old_end_hash: String = call(&client, "getblockhash", json!([old_end]))?;
     check_end_hash(old_end, end_hash, &old_end_hash)?;
     let end = end_height(args.update_end, info.blocks)?;
     if end < start {
@@ -173,14 +180,13 @@ fn scan_new_blocks(
     let mut sink: Box<dyn RowSink> =
         Box::new(DuckDbSink::create(db, &range, &schema_ref().columns)?);
     eprintln!(
-        "scanning {} block(s) from height {start} to {end} via {}",
-        end - start + 1,
-        args.rpc_url
+        "scanning {} block(s) from height {start} to {end}",
+        end - start + 1
     );
     let mut progress = Progress::new((end - start + 1) as u64);
     let mut prev_hash = old_end_hash;
     for height in start..=end {
-        let (hash, outcome) = scan_block(&rpc, height, &prev_hash, sink.as_mut())?;
+        let (hash, outcome) = scan_block(&client, height, &prev_hash, sink.as_mut())?;
         sink.end_block(&outcome)?;
         progress.record(height, &outcome);
         prev_hash = hash;
@@ -212,15 +218,23 @@ fn check_tip_contains(tip: i32, height: i32) -> Result<(), String> {
 /// Blocks are fetched by height one call at a time, so each must build on
 /// `prev_hash` or the chain changed under the scan.
 fn scan_block(
-    rpc: &Rpc,
+    client: &Client,
     height: i32,
     prev_hash: &str,
     sink: &mut dyn RowSink,
 ) -> Result<(String, BlockOutcome), String> {
-    let hash = rpc.block_hash(height)?;
-    let block = rpc.block(&hash)?;
-    check_previous_hash(height, &hash, prev_hash, block.prev_hash.as_deref())?;
-    let outcome = analyze_txs(height, hash.clone(), &block.txs, &block.prevouts, sink)?;
+    let hash: String = call(client, "getblockhash", json!([height]))?;
+    let block: RpcBlock = call(client, "getblock", json!([hash, 3]))?;
+    check_previous_hash(height, &hash, prev_hash, block.previousblockhash.as_deref())?;
+    let (txs, prevouts): (Vec<_>, Vec<_>) = block
+        .tx
+        .iter()
+        .map(decode_verbose)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("block {hash}: {e}"))?
+        .into_iter()
+        .unzip();
+    let outcome = analyze_txs(height, hash.clone(), &txs, &prevouts, sink)?;
     Ok((hash, outcome))
 }
 
@@ -337,9 +351,6 @@ mod tests {
         UpdateArgs {
             prev_path: prev_path.to_owned(),
             out_path: out_path.to_owned(),
-            rpc_url: "http://127.0.0.1:1".into(),
-            rpc_auth_file: out_path.with_extension("missing-cookie"),
-            rpc_timeout: 1,
             update_end: None,
         }
     }

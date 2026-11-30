@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use jsonrpc::Client;
 use jsonrpc::http::bitreq_http::{self, BitreqHttpTransport};
+use serde::de::DeserializeOwned;
 use serde_json::value::{RawValue, to_raw_value};
 use serde_json::{Value, json};
 
@@ -47,17 +48,24 @@ impl fmt::Display for Failure {
     }
 }
 
+/// For callers that report errors as text, such as `update`.
+impl From<Failure> for String {
+    fn from(f: Failure) -> String {
+        f.to_string()
+    }
+}
+
 /// A non-empty environment variable.
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
-fn client() -> Result<Client, Failure> {
+pub(crate) fn client(timeout: Duration) -> Result<Client, Failure> {
     let url = env("BITCOIN_RPC_URL").unwrap_or("http://127.0.0.1:8332".into());
     let builder = BitreqHttpTransport::builder()
         .url(&url)
         .map_err(|e| failure(500, "lookup misconfigured", format!("{url}: {e}")))?
-        .timeout(Duration::from_secs(10));
+        .timeout(timeout);
     let builder = match (
         env("BITCOIN_RPC_USER"),
         env("BITCOIN_RPC_PASSWORD"),
@@ -107,7 +115,12 @@ fn raw(params: Value) -> Box<RawValue> {
     to_raw_value(&params).expect("JSON values serialize")
 }
 
-fn call(client: &Client, method: &str, params: Value) -> Result<Value, Failure> {
+/// Call RPC `method` and decode its result as `T`.
+pub(crate) fn call<T: DeserializeOwned>(
+    client: &Client,
+    method: &str,
+    params: Value,
+) -> Result<T, Failure> {
     client
         .call(method, Some(&raw(params)))
         .map_err(|e| rpc_failure(method, e))
@@ -118,7 +131,7 @@ pub fn lookup(txid: &str) -> Result<Value, Failure> {
     if !(txid.len() == 64 && txid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))) {
         return Err(failure(400, "txid must be 64 hex characters", None));
     }
-    let client = client()?;
+    let client = client(Duration::from_secs(10))?;
     let mut tx = match client.call::<Value>("getrawtransaction", Some(&raw(json!([txid, 2])))) {
         Err(jsonrpc::Error::Rpc(e)) if e.code == RPC_NOT_FOUND => {
             return Err(failure(404, "transaction not found", None));
@@ -135,10 +148,10 @@ pub fn lookup(txid: &str) -> Result<Value, Failure> {
 
     let block_hash = tx.get("blockhash").cloned();
     let block_height = match &block_hash {
-        Some(hash) => call(&client, "getblockheader", json!([hash]))?["height"].as_i64(),
+        Some(hash) => call::<Value>(&client, "getblockheader", json!([hash]))?["height"].as_i64(),
         None => {
             fill_prevouts(&client, &mut tx)?;
-            call(&client, "getblockcount", json!([]))?
+            call::<Value>(&client, "getblockcount", json!([]))?
                 .as_i64()
                 .map(|tip| tip + 1)
         }

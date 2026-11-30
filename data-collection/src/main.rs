@@ -1,6 +1,5 @@
 mod analysis;
 mod lookup;
-mod rpc;
 mod update;
 
 use std::collections::{HashMap, HashSet};
@@ -193,10 +192,24 @@ struct VerboseScript {
 ///
 /// Every input needs `vin[].prevout`.
 fn analyze_verbose(verbose: &VerboseTx, block_height: i32) -> Result<Facets, String> {
+    let (tx, prevouts) = decode_verbose(verbose)?;
+    if tx.is_coinbase() {
+        return Err("coinbase txs have no fingerprint".into());
+    }
+    let analysis = analyze_tx(&tx, &prevouts, block_height, "", &BlockTxContext::default())?;
+    Ok(facets(&normalize_tx(&analysis)))
+}
+
+/// `verbose`'s tx and the outputs its inputs spend, none for a coinbase.
+///
+/// Every other tx needs `vin[].prevout` on each input.
+fn decode_verbose(
+    verbose: &VerboseTx,
+) -> Result<(bitcoin::Transaction, Vec<bitcoin::TxOut>), String> {
     let bytes = hex::decode(&verbose.hex).map_err(|e| format!("tx hex: {e}"))?;
     let tx = bitcoin_tx_from_bytes(&bytes)?;
     if tx.is_coinbase() {
-        return Err("coinbase txs have no fingerprint".into());
+        return Ok((tx, Vec::new()));
     }
     if verbose.vin.len() != tx.input.len() {
         return Err(format!(
@@ -225,8 +238,7 @@ fn analyze_verbose(verbose: &VerboseTx, block_height: i32) -> Result<Facets, Str
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let analysis = analyze_tx(&tx, &prevouts, block_height, "", &BlockTxContext::default())?;
-    Ok(facets(&normalize_tx(&analysis)))
+    Ok((tx, prevouts))
 }
 
 fn create_context(chain: ChainType) -> Result<Arc<Context>, String> {

@@ -40,23 +40,21 @@ block, so a killed run loses at most the work since its last commit (about
 
 ```bash
 # add blocks after the file's window, up to height 870000
-cargo run --release -- update fingerprints.json new.json --rpc-auth-file ~/.bitcoin/.cookie --update-end 870000
+BITCOIN_RPC_COOKIE=~/.bitcoin/.cookie cargo run --release -- update fingerprints.json new.json --update-end 870000
 
 # omit --update-end to stop at tip - 5
-# --rpc-url defaults to http://127.0.0.1:8332
 ```
 
-`--rpc-auth-file` is the node's cookie or, where the job cannot read the node's
-data directory, a file holding `user:password` for an `rpcauth` user. Credentials
-are only read from a file so they never show in `ps` or shell history. `update`
-only needs three read-only calls, so restrict that user:
+`update` reaches the node with the same environment variables as `lookup`
+(below). It only needs three read-only calls, so an `rpcauth` user can be
+restricted to them:
 
 ```
 rpcauth=fingerprints:<salt>$<hash>
 rpcwhitelist=fingerprints:getblockchaininfo,getblockhash,getblock
 ```
 
-Each RPC call times out after `--rpc-timeout` seconds (default 120).
+Each RPC call times out after 120 seconds.
 
 `update` reads blocks over RPC from a running node, with `getblock` at verbosity 3,
 so the node must keep the undo data for the new blocks (Bitcoin Core 23 or later).
