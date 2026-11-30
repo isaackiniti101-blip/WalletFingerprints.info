@@ -12,6 +12,7 @@ dependencies = [
  "corepc-node",
  "duckdb",
  "hex",
+ "jsonrpc",
  "rawtx-rs",
  "rayon",
  "serde",

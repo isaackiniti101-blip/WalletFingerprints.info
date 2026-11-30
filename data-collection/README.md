@@ -55,3 +55,16 @@ SELECT * FROM txs WHERE block_height BETWEEN 800000 AND 809999;
 
 The `duckdb` crate is pinned to an exact version because a crashed run's WAL must
 be replayed by the DuckDB version that wrote it.
+
+## Txid lookup
+
+`lookup` prints one tx's fingerprint facets, confirmed or in the mempool, from
+bitcoind's RPC (`txindex=1`). Caddy runs it as a CGI script for `/api/tx/<txid>`.
+
+```bash
+BITCOIN_RPC_URL=http://127.0.0.1:18443 BITCOIN_RPC_COOKIE=~/.bitcoin/regtest/.cookie \
+  cargo run --release -- lookup <txid>
+```
+
+`BITCOIN_RPC_URL` defaults to `http://127.0.0.1:8332`. `BITCOIN_RPC_USER` and
+`BITCOIN_RPC_PASSWORD`, when both set, replace the cookie.

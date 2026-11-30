@@ -5,6 +5,7 @@
 //! suitable for later distribution / normalization work.
 
 mod change;
+mod facets;
 mod fingerprints;
 mod heuristics;
 pub mod normalize;
@@ -15,6 +16,7 @@ use bitcoin::{Amount, Transaction, TxOut};
 use serde::{Deserialize, Serialize};
 
 pub use change::ChangeAnalysis;
+pub use facets::{Facets, facets};
 pub use fingerprints::FingerprintFeatures;
 pub use heuristics::HeuristicFeatures;
 pub use normalize::{normalize_tx, schema, schema_ref};

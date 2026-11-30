@@ -1,5 +1,6 @@
 {
 	order rate_limit before basic_auth
+	order cgi before respond
 }
 
 {$DOMAIN} {
@@ -19,6 +20,15 @@
 			}
 			key {client_ip}
 			events 60
+			window 1m
+		}
+		# Each lookup starts a process and several RPCs.
+		zone lookup {
+			match {
+				path /api/tx/*
+			}
+			key {client_ip}
+			events 10
 			window 1m
 		}
 	}
@@ -54,6 +64,13 @@
 		header Cache-Control "public, max-age=300"
 		encode zstd gzip
 		file_server
+	}
+
+	# shortcut: no cap on concurrent lookup processes; add one if lookups get real traffic.
+	handle /api/tx/* {
+		cgi /api/tx/* /lookup/bin/lookup {
+			pass_env BITCOIN_RPC_URL BITCOIN_RPC_USER BITCOIN_RPC_PASSWORD BITCOIN_RPC_COOKIE
+		}
 	}
 
 	handle {

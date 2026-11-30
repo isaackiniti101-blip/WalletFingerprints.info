@@ -439,11 +439,13 @@ dd {
   font-size: 12px;
 }
 
-#label-form {
+#label-form,
+#tx-form {
   display: flex;
   gap: 6px;
 }
-#label-form input {
+#label-form input,
+#tx-form input {
   flex: 1;
   background: var(--bg);
   color: var(--ink);
@@ -454,6 +456,8 @@ dd {
     sans-serif;
 }
 #label-form button,
+#tx-form button,
+#tx-confirm button,
 .facet button,
 .label button {
   background: transparent;
@@ -465,10 +469,13 @@ dd {
     monospace;
   cursor: pointer;
 }
-#label-form button {
+#label-form button,
+#tx-form button {
   padding: 0 8px;
 }
 #label-form button:hover,
+#tx-form button:hover,
+#tx-confirm button:hover,
 .facet button:hover {
   border-color: var(--dim);
 }
@@ -702,4 +709,28 @@ body.graph {
   display: block;
   height: 100%;
   background: var(--bone);
+}
+
+#tx-confirm {
+  max-width: 360px;
+  padding: 16px;
+  background: var(--bg-2);
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+#tx-confirm::backdrop {
+  background: rgb(0 0 0 / 0.6);
+}
+#tx-confirm p {
+  margin: 0 0 14px;
+  font-size: 14px;
+  line-height: 1.4;
+}
+#tx-confirm button {
+  padding: 6px 12px;
+}
+#tx-confirm form {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
 }

@@ -1,9 +1,14 @@
 {
-  description = "Caddy server for the latest wallet fingerprints.json";
+  description = "Caddy server for the latest wallet fingerprints.json and txid lookups";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   inputs.treefmt-nix = {
     url = "github:numtide/treefmt-nix";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
+  # Provides the `lookup` subcommand.
+  inputs.data-collection = {
+    url = "path:../data-collection";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
@@ -12,6 +17,7 @@
       self,
       nixpkgs,
       treefmt-nix,
+      data-collection,
       ...
     }:
     let
@@ -50,8 +56,17 @@
       packages = forAllSystems (pkgs: {
         # Keep the plugin version in sync with the Dockerfile.
         caddy = pkgs.caddy.withPlugins {
-          plugins = [ "github.com/mholt/caddy-ratelimit@v0.1.1-0.20260612195517-5625512f24f6" ];
-          hash = "sha256-lJOVCCLLVOnewSELRr6gzrRryFYeXbpCyOiGumSZ1dc=";
+          plugins = [
+            "github.com/mholt/caddy-ratelimit@v0.1.1-0.20260612195517-5625512f24f6"
+            "github.com/aksdb/caddy-cgi/v2@v2.2.7"
+          ];
+          hash = "sha256-WuBh4x/0nWtXlpFyam9InZYQ9WsoCNa3KZc6qw2zbgg=";
+        };
+        lookup = pkgs.writeShellApplication {
+          name = "lookup";
+          text = ''exec ${
+            pkgs.lib.getExe data-collection.packages.${pkgs.stdenv.hostPlatform.system}.scan
+          } lookup "$@"'';
         };
         default = self.packages.${pkgs.stdenv.hostPlatform.system}.caddy;
       });

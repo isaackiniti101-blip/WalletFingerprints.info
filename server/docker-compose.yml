@@ -2,17 +2,25 @@ services:
   caddy:
     build: ./
     restart: unless-stopped
-    ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"          # HTTP/3
+    # The lookup runs in this container and reaches bitcoind's RPC on the host's 127.0.0.1.
+    network_mode: host
     environment:
       - DOMAIN=${DOMAIN}
+      - BITCOIN_RPC_URL=${BITCOIN_RPC_URL:-http://127.0.0.1:8332}
+      # A user and password win over the cookie when both are set.
+      - BITCOIN_RPC_USER=${BITCOIN_RPC_USER:-}
+      - BITCOIN_RPC_PASSWORD=${BITCOIN_RPC_PASSWORD:-}
+      - BITCOIN_RPC_COOKIE=/bitcoind-cookie/.cookie
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./public:/srv:ro       # fingerprints.json, written by etl
       - caddy_data:/data       # ACME certificates
       - caddy_config:/config
+      # The lookup binary lives in the Nix store.
+      - /nix/store:/nix/store:ro
+      - ./lookup-result:/lookup:ro   # GC root from `nix build .#lookup -o lookup-result`
+      # A directory, not the file: bitcoind writes a new cookie on every start.
+      - ${BITCOIN_COOKIE_DIR:-./bitcoind-cookie}:/bitcoind-cookie:ro
 
 volumes:
   caddy_data:

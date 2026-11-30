@@ -122,6 +122,31 @@
     </section>
     -->
         <section>
+          <p class="kicker">How unique is your wallet?</p>
+          <form id="tx-form">
+            <input
+              id="tx-id"
+              type="text"
+              placeholder="txid"
+              aria-label="txid"
+              spellcheck="false"
+              autocomplete="off"
+            />
+            <button type="submit">Find</button>
+          </form>
+          <p class="note" id="tx-status" role="status"></p>
+          <dialog id="tx-confirm">
+            <p>
+              Your txid will be sent to a server which runs its own Bitcoin
+              node.
+            </p>
+            <form method="dialog">
+              <button value="cancel">Cancel</button>
+              <button value="continue">Continue</button>
+            </form>
+          </dialog>
+        </section>
+        <section>
           <p class="kicker">
             Filter <button type="button" id="reset">Reset</button>
           </p>

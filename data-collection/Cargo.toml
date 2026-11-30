@@ -15,6 +15,7 @@ serde_repr = "0.1.21"
 tx-indexer-fingerprints = { git = "https://github.com/fungi-protocol/tx-indexer", rev = "8e2588e90be4cbe0bd99cf71f02ab2ba717d22b8" }
 duckdb = { version = "=1.10506.0", features = ["bundled", "appender-arrow"] }
 rayon = "1.12.0"
+jsonrpc = { version = "0.19", default-features = false, features = ["bitreq_http"] }
 
 [dev-dependencies]
 corepc-node = { version = "0.12", features = ["30_2"] }

@@ -1,2 +1,5 @@
 /server/target/
 .env
+result
+/server/lookup-result
+/server/bitcoind-cookie/

@@ -1,5 +1,37 @@
 {
   "nodes": {
+    "data-collection": {
+      "inputs": {
+        "etl": "etl",
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "treefmt-nix": "treefmt-nix"
+      },
+      "locked": {
+        "path": "../data-collection",
+        "type": "path"
+      },
+      "original": {
+        "path": "../data-collection",
+        "type": "path"
+      },
+      "parent": []
+    },
+    "etl": {
+      "flake": false,
+      "locked": {
+        "path": "../etl",
+        "type": "path"
+      },
+      "original": {
+        "path": "../etl",
+        "type": "path"
+      },
+      "parent": [
+        "data-collection"
+      ]
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1792502884,
@@ -18,11 +50,33 @@
     },
     "root": {
       "inputs": {
+        "data-collection": "data-collection",
         "nixpkgs": "nixpkgs",
-        "treefmt-nix": "treefmt-nix"
+        "treefmt-nix": "treefmt-nix_2"
       }
     },
     "treefmt-nix": {
+      "inputs": {
+        "nixpkgs": [
+          "data-collection",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1791885023,
+        "narHash": "sha256-C3alQ2MEt0zVrUSho5NUDo3jmhbff72++bfwoqT9Omo=",
+        "owner": "numtide",
+        "repo": "treefmt-nix",
+        "rev": "0d6d739a833ba9a9c93034862e4a7b061a062a1c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "numtide",
+        "repo": "treefmt-nix",
+        "type": "github"
+      }
+    },
+    "treefmt-nix_2": {
       "inputs": {
         "nixpkgs": [
           "nixpkgs"

@@ -3,10 +3,13 @@
 //! bitcoind comes from `BITCOIND_EXE` or `PATH`; the flake's dev shell and
 //! package checks provide it.
 
+// Each test crate uses part of the harness.
+#![allow(dead_code)]
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use corepc_node::{Client, Node};
+use corepc_node::{Client, Conf, Node};
 use duckdb::Connection;
 use serde_json::{Value, json};
 
@@ -40,13 +43,29 @@ pub struct Utxo {
 }
 
 impl Regtest {
-    /// Start a node and mine 101 blocks, so the first coinbase is spendable.
+    /// Start a node with `-txindex` and mine 101 blocks, so the first coinbase is spendable.
     pub fn start() -> Self {
         let exe = corepc_node::exe_path().expect("bitcoind not found; set BITCOIND_EXE");
-        let node = Node::new(exe).expect("start bitcoind");
+        let mut conf = Conf::default();
+        conf.args.push("-txindex");
+        let node = Node::with_conf(exe, &conf).expect("start bitcoind");
         let regtest = Self { node };
         regtest.mine(101);
         regtest
+    }
+
+    /// Environment that points `lookup` at the node's RPC.
+    pub fn rpc_env(&self) -> Vec<(&'static str, String)> {
+        vec![
+            (
+                "BITCOIN_RPC_URL",
+                format!("http://{}", self.node.params.rpc_socket),
+            ),
+            (
+                "BITCOIN_RPC_COOKIE",
+                self.node.params.cookie_file.display().to_string(),
+            ),
+        ]
     }
 
     /// RPC client for the node's wallet.
