@@ -57,15 +57,27 @@ impl Regtest {
     /// Environment that points `lookup` at the node's RPC.
     pub fn rpc_env(&self) -> Vec<(&'static str, String)> {
         vec![
-            (
-                "BITCOIN_RPC_URL",
-                format!("http://{}", self.node.params.rpc_socket),
-            ),
-            (
-                "BITCOIN_RPC_COOKIE",
-                self.node.params.cookie_file.display().to_string(),
-            ),
+            ("BITCOIN_RPC_URL", self.rpc_url()),
+            ("BITCOIN_RPC_COOKIE", self.cookie().display().to_string()),
         ]
+    }
+
+    /// The node's RPC endpoint.
+    pub fn rpc_url(&self) -> String {
+        format!("http://{}", self.node.params.rpc_socket)
+    }
+
+    /// The node's `.cookie` file.
+    pub fn cookie(&self) -> &Path {
+        &self.node.params.cookie_file
+    }
+
+    /// Hash of the block at `height`.
+    pub fn hash(&self, height: u32) -> String {
+        self.rpc("getblockhash", &[json!(height)])
+            .as_str()
+            .unwrap()
+            .to_string()
     }
 
     /// RPC client for the node's wallet.
