@@ -10,6 +10,9 @@ use serde::Serialize;
 
 use super::normalize::{NormalizedTx, schema_ref};
 
+/// A fingerprint's key: its facets joined with `|`, e.g. `2|rbf|none|ALL|p2wpkh|true|none|single|false`.
+pub type State = String;
+
 /// One tx's value for each facet of `fingerprints.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Facets {
@@ -22,6 +25,25 @@ pub struct Facets {
     pub data: String,
     pub input_order: String,
     pub output_order: String,
+}
+
+impl Facets {
+    /// This tx's [`State`].
+    pub fn state(&self) -> State {
+        [
+            &self.version,
+            &self.seq,
+            &self.lock,
+            &self.sighash,
+            &self.family,
+            &self.lowr,
+            &self.data,
+            &self.input_order,
+            &self.output_order,
+        ]
+        .map(String::as_str)
+        .join("|")
+    }
 }
 
 /// Facets of `norm`, which must be encoded against [`schema_ref`].
@@ -119,6 +141,7 @@ mod tests {
         }
         assert_eq!(f.lowr, "false");
         assert_eq!(f.output_order, "false");
+        assert_eq!(f.state(), "2|none|none|none|none|false|none|none|false");
     }
 
     #[test]

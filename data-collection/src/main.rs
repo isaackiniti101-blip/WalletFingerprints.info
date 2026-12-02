@@ -1132,7 +1132,7 @@ mod tests {
     }
 
     /// Feed blocks `from` down to `to`, the way `walk` drives the sink.
-    pub(crate) fn feed(sink: &mut DuckDbSink, from: i32, to: i32) {
+    pub(crate) fn feed(sink: &mut dyn RowSink, from: i32, to: i32) {
         let columns = &schema_ref().columns;
         for height in (to..=from).rev() {
             let n = rows_in(height);
