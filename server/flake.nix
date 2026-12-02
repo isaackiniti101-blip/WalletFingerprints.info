@@ -88,7 +88,7 @@
             }
             ''
               export HOME=$TMPDIR XDG_DATA_HOME=$TMPDIR XDG_CONFIG_HOME=$TMPDIR
-              DOMAIN=localhost caddy validate --adapter caddyfile --config ${./Caddyfile}
+              DOMAIN=localhost LOOKUP=/bin/lookup caddy validate --adapter caddyfile --config ${./Caddyfile}
               touch $out
             '';
       });
