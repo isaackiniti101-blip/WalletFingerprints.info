@@ -68,8 +68,8 @@
 
 	# shortcut: no cap on concurrent lookup processes; add one if lookups get real traffic.
 	handle /api/tx/* {
-		cgi /api/tx/* /lookup/bin/lookup {
-			pass_env BITCOIN_RPC_URL BITCOIN_RPC_USER BITCOIN_RPC_PASSWORD BITCOIN_RPC_COOKIE
+		cgi /api/tx/* {$LOOKUP} {
+			pass_env BITCOIN_RPC_URL BITCOIN_RPC_USER BITCOIN_RPC_PASSWORD
 		}
 	}
 
