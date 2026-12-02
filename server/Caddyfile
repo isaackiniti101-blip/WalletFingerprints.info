@@ -4,7 +4,7 @@
 }
 
 {$DOMAIN} {
-	root * {$ROOT:/srv}
+	root * {$ROOT}
 
 	header {
 		Strict-Transport-Security "max-age=31536000"
@@ -61,6 +61,16 @@
 	}
 
 	handle /fingerprints.json {
+		header Cache-Control "public, max-age=300"
+		encode zstd gzip
+		file_server
+	}
+
+	# Numbered symlinks in CHUNKS map id → scan-mainnet-*.json (0 = first height range).
+	@chunk path_regexp chunk ^/api/chunk/([0-9]+)$
+	handle @chunk {
+		rewrite * /{re.chunk.1}.json
+		root * {$CHUNKS}
 		header Cache-Control "public, max-age=300"
 		encode zstd gzip
 		file_server

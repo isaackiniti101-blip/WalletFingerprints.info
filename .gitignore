@@ -3,3 +3,5 @@
 result
 /server/lookup-result
 /server/bitcoind-cookie/
+/server/chunks/
+/server/caddy-result
