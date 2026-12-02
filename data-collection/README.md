@@ -59,10 +59,10 @@ Each RPC call times out after 120 seconds.
 `update` reads blocks over RPC from a running node, with `getblock` at verbosity 3,
 so the node must keep the undo data for the new blocks (Bitcoin Core 23 or later).
 It reads `window.end_height` from the existing file and scans from the next
-block up to `--update-end` into `<output>.scan.duckdb`. That file is cleared
-before the scan, so a killed run never blocks the next one, and deleted after.
-It aggregates those blocks with `etl/fingerprints.sql`, adds the counts to the
-file's per-fingerprint counts, re-ranks the ids, and extends the window. The
+block up to `--update-end`, counting each tx's fingerprint in memory with the
+same facet rules as `etl/fingerprints.sql` (`src/analysis/facets.rs`). It adds
+those counts to the file's per-fingerprint counts, re-ranks the ids, and extends
+the window. The
 result is written to the output path, overwriting it. With no new blocks it
 writes the file unchanged and succeeds.
 

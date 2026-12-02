@@ -16,7 +16,7 @@ use bitcoin::{Amount, Transaction, TxOut};
 use serde::{Deserialize, Serialize};
 
 pub use change::ChangeAnalysis;
-pub use facets::{Facets, facets};
+pub use facets::{Facets, State, facets};
 pub use fingerprints::FingerprintFeatures;
 pub use heuristics::HeuristicFeatures;
 pub use normalize::{normalize_tx, schema, schema_ref};

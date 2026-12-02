@@ -7,17 +7,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::Parser;
-use duckdb::Connection;
 use jsonrpc::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::analysis::schema_ref;
+use super::analysis::normalize::NormalizedTx;
+use super::analysis::{State, facets};
 use super::lookup::{call, client};
-use super::{
-    BlockOutcome, CliChainType, DuckDbSink, Progress, RowSink, ScanRange, VerboseTx, analyze_txs,
-    decode_verbose,
-};
+use super::{BlockOutcome, Progress, RowSink, VerboseTx, analyze_txs, decode_verbose};
 
 /// Recent tip blocks omitted by default because they are most exposed to reorgs.
 const REORG_SAFETY_BLOCKS: i32 = 5;
@@ -28,7 +25,6 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(120);
 /// `getblockchaininfo`, the fields the scan needs.
 #[derive(Deserialize)]
 struct ChainInfo {
-    chain: CliChainType,
     /// Tip height.
     blocks: i32,
 }
@@ -46,12 +42,12 @@ pub(crate) struct UpdateArgs {
     prev_path: PathBuf,
     /// Where to write the merged fingerprints.json. Overwritten if it exists.
     out_path: PathBuf,
-    /// Last height to include. omit to stop at tip - 5.
+    /// Last height to include. Omit to stop at tip - 5.
     #[arg(long)]
     update_end: Option<u32>,
 }
 
-/// The fingerprints.json written by `etl/fingerprints.sql`.
+/// The website's fingerprints.json.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct Fingerprints {
     window: Window,
@@ -75,7 +71,7 @@ struct Window {
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct Fingerprint {
-    state: String,
+    state: State,
     n: u64,
     id: u64,
     /// The facet fields; only `state` and `n` matter for merging.
@@ -88,31 +84,18 @@ pub(crate) fn update(args: UpdateArgs) -> Result<(), String> {
         .map_err(|e| format!("read {}: {e}", args.prev_path.display()))?;
     let mut old: Fingerprints =
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", args.prev_path.display()))?;
-    let old_end = old.window.end_height;
-    let end_hash = old.window.end_hash.clone();
 
-    let db = with_suffix(&args.out_path, ".scan.duckdb");
-    // A killed run leaves the file behind, and `DuckDbSink::create` refuses an existing one.
-    remove_scan(&db);
-    let result = scan_new_blocks(&args, &db, old_end, end_hash.as_deref()).and_then(|scanned| {
-        if scanned {
-            fuse(&mut old, &db)
-        } else {
-            eprintln!("no new blocks after height {old_end}; writing the file unchanged");
-            Ok(())
-        }
-    });
-    remove_scan(&db);
-    result?;
+    let mut tally = Tally::default();
+    match scan_new_blocks(args.update_end, &old.window, &mut tally)? {
+        Some(window) => fuse(&mut old, tally, window)?,
+        None => eprintln!(
+            "no new blocks after height {}; writing the file unchanged",
+            old.window.end_height
+        ),
+    }
 
     let bytes = serde_json::to_vec(&old).map_err(|e| e.to_string())?;
     write_atomic(&args.out_path, &bytes)
-}
-
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut suffixed = path.as_os_str().to_os_string();
-    suffixed.push(suffix);
-    suffixed.into()
 }
 
 /// Write through a unique sibling temp file, then atomically replace `path`.
@@ -148,53 +131,103 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn remove_scan(db: &Path) {
-    let _ = std::fs::remove_file(db);
-    let _ = std::fs::remove_file(format!("{}.wal", db.display()));
+/// Fingerprint counts keyed by state.
+#[derive(Default)]
+struct Tally(HashMap<State, Fingerprint>);
+
+impl Tally {
+    /// Add `n` txs to `state`, taking its facet fields from `fields` if it is new.
+    fn add(
+        &mut self,
+        state: State,
+        n: u64,
+        fields: impl FnOnce() -> Map<String, Value>,
+    ) -> Result<(), String> {
+        match self.0.entry(state) {
+            Entry::Occupied(mut e) => {
+                let fp = e.get_mut();
+                fp.n = fp.n.checked_add(n).ok_or_else(|| {
+                    format!("count for fingerprint {:?} overflowed u64", fp.state)
+                })?;
+            }
+            Entry::Vacant(e) => {
+                let state = e.key().clone();
+                e.insert(Fingerprint {
+                    state,
+                    n,
+                    id: 0,
+                    facets: fields(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Fingerprints by count descending, then state, with ids in that order.
+    fn ranked(self) -> Vec<Fingerprint> {
+        let mut ranked: Vec<Fingerprint> = self.0.into_values().collect();
+        ranked.sort_by(|a, b| b.n.cmp(&a.n).then_with(|| a.state.cmp(&b.state)));
+        for (id, fp) in ranked.iter_mut().enumerate() {
+            fp.id = id as u64;
+        }
+        ranked
+    }
 }
 
-/// Scan the blocks after `old_end` into `db`. Returns false if there is nothing to scan.
+impl RowSink for Tally {
+    fn push(&mut self, _tx_index: i32, norm: &NormalizedTx, _: &[String]) -> Result<(), String> {
+        let f = facets(norm);
+        self.add(f.state(), 1, || match serde_json::to_value(&f) {
+            Ok(Value::Object(fields)) => fields,
+            _ => unreachable!("Facets serializes to an object"),
+        })
+    }
+
+    fn end_block(&mut self, _: &BlockOutcome) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn finish(self: Box<Self>) -> Result<u64, String> {
+        Ok(self.0.values().map(|fp| fp.n).sum())
+    }
+}
+
+/// Count the blocks after `window` into `tally`, returning the window they cover,
+/// or `None` if there is nothing to scan.
 fn scan_new_blocks(
-    args: &UpdateArgs,
-    db: &Path,
-    old_end: u32,
-    end_hash: Option<&str>,
-) -> Result<bool, String> {
-    let (old_end, start) = next_height(old_end)?;
+    update_end: Option<u32>,
+    window: &Window,
+    tally: &mut Tally,
+) -> Result<Option<Window>, String> {
+    let (old_end, start) = next_height(window.end_height)?;
 
     let client = client(RPC_TIMEOUT)?;
     let info: ChainInfo = call(&client, "getblockchaininfo", json!([]))?;
     check_tip_contains(info.blocks, old_end)?;
     let old_end_hash: String = call(&client, "getblockhash", json!([old_end]))?;
-    check_end_hash(old_end, end_hash, &old_end_hash)?;
-    let end = end_height(args.update_end, info.blocks)?;
+    check_end_hash(old_end, window.end_hash.as_deref(), &old_end_hash)?;
+    let end = end_height(update_end, info.blocks)?;
     if end < start {
-        return Ok(false);
+        return Ok(None);
     }
 
-    let range = ScanRange {
-        chain: info.chain,
-        start_height: start,
-        end_height: end,
-    };
-    let mut sink: Box<dyn RowSink> =
-        Box::new(DuckDbSink::create(db, &range, &schema_ref().columns)?);
-    eprintln!(
-        "scanning {} block(s) from height {start} to {end}",
-        end - start + 1
-    );
-    let mut progress = Progress::new((end - start + 1) as u64);
+    let blocks = (end - start + 1) as u64;
+    eprintln!("scanning {blocks} block(s) from height {start} to {end}");
+    let mut progress = Progress::new(blocks);
     let mut prev_hash = old_end_hash;
     for height in start..=end {
-        let (hash, outcome) = scan_block(&client, height, &prev_hash, sink.as_mut())?;
-        sink.end_block(&outcome)?;
+        let (hash, outcome) = scan_block(&client, height, &prev_hash, tally)?;
         progress.record(height, &outcome);
         prev_hash = hash;
     }
-    let rows = sink.finish()?;
     progress.finish();
-    eprintln!("wrote {} ({rows} rows)", db.display());
-    Ok(true)
+    // `start` is at least 1, so both heights fit back in u32.
+    Ok(Some(Window {
+        start_height: start as u32,
+        end_height: end as u32,
+        blocks,
+        end_hash: Some(prev_hash),
+    }))
 }
 
 fn next_height(old_end: u32) -> Result<(i32, i32), String> {
@@ -281,51 +314,26 @@ fn end_height(update_end: Option<u32>, tip: i32) -> Result<i32, String> {
     Ok(end)
 }
 
-/// Run the etl query on the scan in `db`, giving the same JSON as the etl tool.
-fn aggregate(db: &Path) -> Result<Fingerprints, String> {
-    let conn = Connection::open(db).map_err(|e| format!("open {}: {e}", db.display()))?;
-    let text: String = conn
-        .query_row(include_str!("../../etl/fingerprints.sql"), [], |r| r.get(0))
-        .map_err(|e| format!("aggregate {}: {e}", db.display()))?;
-    serde_json::from_str(&text)
-        .map_err(|e| format!("aggregate {} returned invalid JSON: {e}", db.display()))
-}
-
-fn fuse(old: &mut Fingerprints, db: &Path) -> Result<(), String> {
-    let new = aggregate(db)?;
-
-    let mut merged: HashMap<String, Fingerprint> = HashMap::new();
-    for fp in old.fingerprints.drain(..).chain(new.fingerprints) {
-        match merged.entry(fp.state.clone()) {
-            Entry::Occupied(mut e) => {
-                let count = e.get().n.checked_add(fp.n).ok_or_else(|| {
-                    format!("count for fingerprint {:?} overflowed u64", fp.state)
-                })?;
-                e.get_mut().n = count;
-            }
-            Entry::Vacant(e) => {
-                e.insert(fp);
-            }
-        }
+/// Add `old`'s counts to `new`, re-rank, and extend `old`'s window by `window`.
+fn fuse(old: &mut Fingerprints, mut new: Tally, window: Window) -> Result<(), String> {
+    for Fingerprint {
+        state, n, facets, ..
+    } in std::mem::take(&mut old.fingerprints)
+    {
+        new.add(state, n, || facets)?;
     }
-
-    // Same order and ids as the etl query: count descending, then state.
-    let mut ranked: Vec<Fingerprint> = merged.into_values().collect();
-    ranked.sort_by(|a, b| b.n.cmp(&a.n).then_with(|| a.state.cmp(&b.state)));
-    for (id, fp) in ranked.iter_mut().enumerate() {
-        fp.id = id as u64;
-    }
+    let ranked = new.ranked();
 
     old.total = ranked
         .iter()
         .try_fold(0_u64, |total, fingerprint| total.checked_add(fingerprint.n))
         .ok_or_else(|| "merged fingerprint total overflowed u64".to_string())?;
-    old.window.end_height = new.window.end_height;
-    old.window.end_hash = new.window.end_hash;
+    old.window.end_height = window.end_height;
+    old.window.end_hash = window.end_hash;
     old.window.blocks = old
         .window
         .blocks
-        .checked_add(new.window.blocks)
+        .checked_add(window.blocks)
         .ok_or_else(|| "merged block count overflowed u64".to_string())?;
     old.fingerprints = ranked;
     Ok(())
@@ -334,17 +342,41 @@ fn fuse(old: &mut Fingerprints, db: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::RowSink;
-    use crate::analysis::normalize::NormalizedTx;
-    use crate::tests::{db_path, feed, range};
+    use crate::analysis::schema_ref;
+    use crate::tests::{db_path, feed};
 
-    fn scan(name: &str, start: i32, end: i32) -> PathBuf {
-        let path = db_path(name);
-        let mut sink =
-            DuckDbSink::create(&path, &range(start, end), &schema_ref().columns).unwrap();
-        feed(&mut sink, end, start);
-        Box::new(sink).finish().unwrap();
-        path
+    /// Synthetic blocks `start..=end` counted, and the window they cover.
+    fn scan(start: i32, end: i32) -> (Tally, Window) {
+        let mut tally = Tally::default();
+        feed(&mut tally, end, start);
+        let window = Window {
+            start_height: start as u32,
+            end_height: end as u32,
+            blocks: (end - start + 1) as u64,
+            end_hash: Some(format!("hash{end}")),
+        };
+        (tally, window)
+    }
+
+    /// A file covering only genesis, which holds no counted txs.
+    fn seed() -> Fingerprints {
+        Fingerprints {
+            window: Window {
+                start_height: 0,
+                end_height: 0,
+                blocks: 1,
+                end_hash: Some("hash0".into()),
+            },
+            total: 0,
+            fingerprints: Vec::new(),
+            rest: Map::new(),
+        }
+    }
+
+    fn fused(mut file: Fingerprints, start: i32, end: i32) -> Fingerprints {
+        let (tally, window) = scan(start, end);
+        fuse(&mut file, tally, window).unwrap();
+        file
     }
 
     fn update_args(prev_path: &Path, out_path: &Path) -> UpdateArgs {
@@ -433,36 +465,49 @@ mod tests {
         assert_eq!(check_end_hash(9, None, "bb"), Ok(()));
     }
 
-    /// Fusing a later scan into an earlier file must equal aggregating both ranges at once.
+    /// Updating in two steps must equal one update over both ranges.
     #[test]
     fn fuse_matches_single_scan() {
-        let whole = aggregate(&scan("fuse_whole", 0, 20)).unwrap();
-        let mut old = aggregate(&scan("fuse_old", 0, 9)).unwrap();
-        fuse(&mut old, &scan("fuse_new", 10, 20)).unwrap();
-        assert_eq!(old, whole);
+        let whole = fused(seed(), 1, 20);
+        let stepped = fused(fused(seed(), 1, 9), 10, 20);
+        assert_eq!(stepped, whole);
+        assert_eq!(whole.window.end_height, 20);
+        assert_eq!(whole.window.blocks, 21);
+        assert_eq!(whole.window.end_hash.as_deref(), Some("hash20"));
+        assert_eq!(whole.total, (1..=20).map(|h| (h % 3) as u64).sum::<u64>());
+    }
+
+    /// Blocks with only a coinbase extend the window without counting anything.
+    #[test]
+    fn fuse_extends_window_over_empty_blocks() {
+        let mut file = seed();
+        let (_, window) = scan(3, 3);
+        fuse(&mut file, Tally::default(), window).unwrap();
+        assert_eq!(file.window.end_height, 3);
+        assert_eq!(file.window.blocks, 2);
+        assert_eq!(file.total, 0);
+        assert!(file.fingerprints.is_empty());
     }
 
     #[test]
     fn fuse_reports_count_and_block_overflow() {
-        let old_db = scan("fuse_overflow_old", 1, 1);
-        let new_db = scan("fuse_overflow_new", 1, 1);
-
-        let mut old = aggregate(&old_db).unwrap();
+        let mut old = fused(seed(), 1, 1);
         old.fingerprints[0].n = u64::MAX;
-        let err = fuse(&mut old, &new_db).unwrap_err();
+        let (tally, window) = scan(2, 2);
+        let err = fuse(&mut old, tally, window).unwrap_err();
         assert!(err.contains("count for fingerprint"), "{err}");
         assert!(err.contains("overflowed u64"), "{err}");
 
-        let mut old = aggregate(&old_db).unwrap();
+        let mut old = fused(seed(), 1, 1);
         old.window.blocks = u64::MAX;
-        let err = fuse(&mut old, &new_db).unwrap_err();
+        let (tally, window) = scan(2, 2);
+        let err = fuse(&mut old, tally, window).unwrap_err();
         assert_eq!(err, "merged block count overflowed u64");
     }
 
-    /// One known normalized row must produce the website's exact fingerprint state.
+    /// One known normalized row must produce the website's exact fingerprint.
     #[test]
-    fn aggregate_has_an_independent_fingerprint_oracle() {
-        let path = db_path("fingerprint_oracle");
+    fn tally_has_an_independent_fingerprint_oracle() {
         let columns = &schema_ref().columns;
         let mut x = vec![0.0; columns.len()];
         for (name, value) in [
@@ -478,31 +523,15 @@ mod tests {
             x[index] = value;
         }
 
-        let mut sink = DuckDbSink::create(&path, &range(10, 10), columns).unwrap();
-        sink.push(
-            1,
-            &NormalizedTx {
-                block_height: 10,
-                x,
-            },
-            columns,
-        )
-        .unwrap();
-        sink.end_block(&BlockOutcome {
-            height: 10,
-            hash: "known-hash".into(),
-            tx_count: 2,
-            rows: 1,
-            ..Default::default()
-        })
-        .unwrap();
-        Box::new(sink).finish().unwrap();
+        let mut tally = Tally::default();
+        tally
+            .push(1, &NormalizedTx { block_height: 1, x }, columns)
+            .unwrap();
+        let mut document = seed();
+        let (_, window) = scan(1, 1);
+        fuse(&mut document, tally, window).unwrap();
 
-        let document = aggregate(&path).unwrap();
         assert_eq!(document.total, 1);
-        assert_eq!(document.window.start_height, 10);
-        assert_eq!(document.window.end_height, 10);
-        assert_eq!(document.window.end_hash.as_deref(), Some("known-hash"));
         assert_eq!(document.fingerprints.len(), 1);
         let fingerprint = &document.fingerprints[0];
         assert_eq!(
@@ -511,6 +540,8 @@ mod tests {
         );
         assert_eq!(fingerprint.n, 1);
         assert_eq!(fingerprint.id, 0);
+        assert_eq!(fingerprint.facets["family"], "p2wpkh");
+        assert_eq!(fingerprint.facets["input_order"], "single");
     }
 
     #[test]
