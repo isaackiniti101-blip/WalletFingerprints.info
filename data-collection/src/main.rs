@@ -25,17 +25,11 @@ use duckdb::{Connection, params};
 use rayon::prelude::*;
 use serde::Deserialize;
 
-/// Deserializes from the `chain` names Bitcoin Core's RPC reports.
-#[derive(Debug, Clone, Copy, ValueEnum, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, ValueEnum)]
 enum CliChainType {
-    #[serde(rename = "main")]
     Mainnet,
-    // There is no testnet4 variant; only `update`'s temporary scan file records it.
-    #[serde(rename = "test", alias = "testnet4")]
     Testnet,
-    #[serde(rename = "signet")]
     Signet,
-    #[serde(rename = "regtest")]
     Regtest,
 }
 
