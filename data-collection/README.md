@@ -41,9 +41,10 @@ block, so a killed run loses at most the work since its last commit (about
 ```bash
 # add blocks after the file's window, up to height 870000
 BITCOIN_RPC_COOKIE=~/.bitcoin/.cookie cargo run --release -- update fingerprints.json new.json --update-end 870000
-
-# omit --update-end to stop at tip - 5
 ```
+
+`--update-end` is required. It specifies the last block to include and must
+not exceed the node's tip.
 
 `update` reaches the node with the same environment variables as `lookup`
 (below). It only needs three read-only calls, so an `rpcauth` user can be
@@ -66,8 +67,8 @@ the window. The
 result is written to the output path, overwriting it. With no new blocks it
 writes the file unchanged and succeeds.
 
-Stopping 5 blocks below the tip keeps reorgs out of the file in practice. As a
-backstop, the file records `window.end_hash`, and `update` refuses to run if the
+Choose an end height below the tip to reduce reorg risk. As a backstop, the
+file records `window.end_hash`, and `update` refuses to run if the
 node's block at `end_height` has a different hash, since the counts cannot be
 unwound and the file has to be rebuilt. Files written before `end_hash` existed
 get a warning instead. Each fetched block must build on the previous one, so a

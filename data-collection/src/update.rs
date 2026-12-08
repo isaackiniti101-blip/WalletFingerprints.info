@@ -16,9 +16,6 @@ use super::analysis::{State, facets};
 use super::lookup::{call, client};
 use super::{BlockOutcome, Progress, RowSink, VerboseTx, analyze_txs, decode_verbose};
 
-/// Recent tip blocks omitted by default because they are most exposed to reorgs.
-const REORG_SAFETY_BLOCKS: i32 = 5;
-
 /// Time one RPC call may take. A verbosity-3 block runs to tens of MB.
 const RPC_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -42,9 +39,9 @@ pub(crate) struct UpdateArgs {
     prev_path: PathBuf,
     /// Where to write the merged fingerprints.json. Overwritten if it exists.
     out_path: PathBuf,
-    /// Last height to include. Omit to stop at tip - 5.
+    /// Last block height to scan, inclusive. Must be at or below the node's tip.
     #[arg(long)]
-    update_end: Option<u32>,
+    update_end: u32,
 }
 
 /// The website's fingerprints.json.
@@ -195,7 +192,7 @@ impl RowSink for Tally {
 /// Count the blocks after `window` into `tally`, returning the window they cover,
 /// or `None` if there is nothing to scan.
 fn scan_new_blocks(
-    update_end: Option<u32>,
+    update_end: u32,
     window: &Window,
     tally: &mut Tally,
 ) -> Result<Option<Window>, String> {
@@ -302,12 +299,10 @@ fn check_end_hash(old_end: i32, end_hash: Option<&str>, node_hash: &str) -> Resu
     Ok(())
 }
 
-/// Last height to scan: `--update-end`, or [`REORG_SAFETY_BLOCKS`] below the tip.
-fn end_height(update_end: Option<u32>, tip: i32) -> Result<i32, String> {
-    let Some(end) = update_end else {
-        return Ok(tip - REORG_SAFETY_BLOCKS);
-    };
-    let end = i32::try_from(end).map_err(|_| format!("update_end {end} does not fit in i32"))?;
+/// Validate the requested inclusive end height against the node's tip.
+fn end_height(update_end: u32, tip: i32) -> Result<i32, String> {
+    let end = i32::try_from(update_end)
+        .map_err(|_| format!("update_end {update_end} does not fit in i32"))?;
     if end > tip {
         return Err(format!("update_end {end} is above the chain tip {tip}"));
     }
@@ -383,7 +378,7 @@ mod tests {
         UpdateArgs {
             prev_path: prev_path.to_owned(),
             out_path: out_path.to_owned(),
-            update_end: None,
+            update_end: 12,
         }
     }
 
@@ -420,13 +415,12 @@ mod tests {
     }
 
     #[test]
-    fn end_height_defaults_below_tip() {
-        assert_eq!(end_height(None, 100), Ok(100 - REORG_SAFETY_BLOCKS));
-        assert_eq!(end_height(Some(90), 100), Ok(90));
-        assert_eq!(end_height(Some(100), 100), Ok(100));
-        let err = end_height(Some(101), 100).unwrap_err();
+    fn end_height_must_be_within_tip() {
+        assert_eq!(end_height(90, 100), Ok(90));
+        assert_eq!(end_height(100, 100), Ok(100));
+        let err = end_height(101, 100).unwrap_err();
         assert!(err.contains("above the chain tip"), "{err}");
-        let err = end_height(Some(u32::MAX), i32::MAX).unwrap_err();
+        let err = end_height(u32::MAX, i32::MAX).unwrap_err();
         assert!(err.contains("does not fit in i32"), "{err}");
     }
 
