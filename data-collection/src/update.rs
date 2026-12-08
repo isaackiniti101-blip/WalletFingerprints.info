@@ -19,7 +19,7 @@ use super::{BlockOutcome, Progress, RowSink, VerboseTx, analyze_txs, decode_verb
 /// Time one RPC call may take. A verbosity-3 block runs to tens of MB.
 const RPC_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// `getblockchaininfo`, the fields the scan needs.
+/// truncated result of `getblockchaininfo`.
 #[derive(Deserialize)]
 struct ChainInfo {
     /// Tip height.
