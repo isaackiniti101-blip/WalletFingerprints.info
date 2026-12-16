@@ -18,12 +18,12 @@ use bitcoinkernel::{
     ContextBuilder, prelude::*,
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use corepc_types::v30::GetRawTransactionVerboseWithPrevout as VerboseTx;
 use duckdb::arrow::array::{ArrayRef, BooleanArray, Int32Array};
 use duckdb::arrow::datatypes::{DataType, Field, Schema};
 use duckdb::arrow::record_batch::RecordBatch;
 use duckdb::{Connection, params};
 use rayon::prelude::*;
-use corepc_types::v30::GetRawTransactionVerboseWithPrevout as VerboseTx;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum CliChainType {
@@ -70,7 +70,7 @@ enum Command {
     Start(StartArgs),
     /// Continue an unfinished scan where its last commit left off.
     Resume(ResumeArgs),
-    /// Scan blocks after an existing fingerprints.json and write the merged result.
+    /// Scan the blocks below the node's tip over RPC and write fingerprints.json.
     Update(update::UpdateArgs),
     /// Print the normalized feature column schema as JSON.
     Schema,

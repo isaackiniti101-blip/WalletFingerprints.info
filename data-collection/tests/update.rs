@@ -2,22 +2,21 @@
 
 mod harness;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::{Command, Output};
 
 use harness::Regtest;
 use serde_json::{Value, json};
 
-/// Run `update prev out` against the node, authenticating with `cookie`.
-fn update(node: &Regtest, prev: &Path, out: &Path, end: u32, cookie: &Path) -> Output {
+/// Run `update out --depth depth` against the node, authenticating with `cookie`.
+fn update(node: &Regtest, out: &Path, depth: u32, cookie: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_Wallet-Fingerprint-Data-Collection"))
         .arg("update")
-        .arg(prev)
         .arg(out)
         .envs(node.rpc_env())
         .env("BITCOIN_RPC_COOKIE", cookie)
-        .args(["--update-end", &end.to_string()])
+        .args(["--depth", &depth.to_string()])
         .output()
         .expect("run update")
 }
@@ -35,8 +34,7 @@ fn non_coinbase_txs(node: &Regtest, from: u32, to: u32) -> u64 {
 /// Fund one output of each address type, then spend all four together.
 ///
 /// The inputs are the same amount, so value order says nothing, and they are spent in
-/// reverse BIP69 order. Both calls therefore get the same input-order fingerprint, and the
-/// second update adds to the first instead of only inserting new states.
+/// reverse BIP69 order, so the fingerprint's input order is `unknown`.
 fn mine_mixed_spend(node: &Regtest) {
     let utxos = ["legacy", "p2sh-segwit", "bech32", "bech32m"].map(|kind| node.fund(kind));
     node.mine(1);
@@ -106,48 +104,29 @@ fn assert_fails_with(output: &Output, message: &str) {
     );
 }
 
-/// Updating in two steps must give the same file as one update over the whole range,
-/// and a reorg past the file's end or bad credentials must stop the run.
+/// `update` counts exactly the `--depth` blocks ending 5 below the tip, and bad
+/// credentials stop the run.
 #[test]
-fn update_over_rpc_matches_single_pass() {
+fn update_counts_the_blocks_below_the_tip() {
     let node = Regtest::start();
     mine_mixed_spend(&node);
-    let first_end = node.height();
     mine_mixed_spend(&node);
     mine_parent_and_child(&node);
-    let second_end = node.height();
-
-    // Genesis holds only its coinbase, which is never counted.
-    let seed = node.db("seed.json");
-    std::fs::write(
-        &seed,
-        json!({
-            "window": { "start_height": 0, "end_height": 0, "blocks": 1, "end_hash": node.hash(0) },
-            "total": 0,
-            "fingerprints": []
-        })
-        .to_string(),
-    )
-    .unwrap();
-
-    let (first, stepped, whole) = (
-        node.db("first.json"),
-        node.db("stepped.json"),
-        node.db("whole.json"),
-    );
+    let last = node.height();
+    node.mine(5);
     let cookie = node.cookie();
-    assert_ok(&update(&node, &seed, &first, first_end, cookie));
-    assert_ok(&update(&node, &first, &stepped, second_end, cookie));
-    assert_ok(&update(&node, &seed, &whole, second_end, cookie));
 
+    // Depth `last` reaches block 1; genesis holds only its coinbase, which is never counted.
+    let whole = node.db("whole.json");
+    assert_ok(&update(&node, &whole, last, cookie));
     let whole_json = read_json(&whole);
-    let stepped_json = read_json(&stepped);
-    assert_eq!(stepped_json, whole_json);
-    assert_eq!(whole_json["window"]["end_height"], second_end);
-    assert_eq!(whole_json["window"]["end_hash"], node.hash(second_end));
+    assert_eq!(
+        whole_json["window"],
+        json!({ "start_height": 1, "end_height": last, "blocks": last })
+    );
     assert_eq!(
         whole_json["total"].as_u64().unwrap(),
-        non_coinbase_txs(&node, 1, second_end),
+        non_coinbase_txs(&node, 1, last),
         "counted transactions do not match the node"
     );
     assert!(
@@ -155,47 +134,28 @@ fn update_over_rpc_matches_single_pass() {
         "no fingerprint spends all four address types: {}",
         whole_json["fingerprints"]
     );
-    assert!(
-        shares_a_grown_fingerprint(&read_json(&first), &stepped_json),
-        "second update did not add to a fingerprint from the first\nfirst={}\nstepped={}",
-        read_json(&first)["fingerprints"],
-        stepped_json["fingerprints"]
+
+    let recent = node.db("recent.json");
+    assert_ok(&update(&node, &recent, 2, cookie));
+    let recent_json = read_json(&recent);
+    assert_eq!(
+        recent_json["window"],
+        json!({ "start_height": last - 1, "end_height": last, "blocks": 2 })
+    );
+    assert_eq!(
+        recent_json["total"].as_u64().unwrap(),
+        non_coinbase_txs(&node, last - 1, last)
     );
 
-    // Same path for the file and the output: the case the atomic replace is for.
-    assert_ok(&update(&node, &whole, &whole, second_end, cookie));
+    // Rerunning onto an existing file replaces it.
+    assert_ok(&update(&node, &whole, last, cookie));
     assert_eq!(read_json(&whole), whole_json);
-
-    let mut ahead_json = whole_json.clone();
-    ahead_json["window"]["end_height"] = json!(second_end + 1);
-    ahead_json["window"]["blocks"] = json!(ahead_json["window"]["blocks"].as_u64().unwrap() + 1);
-    ahead_json["window"]["end_hash"] = json!("hash-from-a-node-ahead-of-this-one");
-    let ahead = node.db("ahead.json");
-    std::fs::write(&ahead, ahead_json.to_string()).unwrap();
-    let ahead_out = node.db("ahead-out.json");
-    assert_fails_with(
-        &update(&node, &ahead, &ahead_out, second_end, cookie),
-        &format!("no block at height {}", second_end + 1),
-    );
-    assert!(!ahead_out.exists(), "failed update wrote {ahead_out:?}");
 
     let wrong = node.db("wrong.cookie");
     std::fs::write(&wrong, "__cookie__:wrong").unwrap();
     let rejected = node.db("x.json");
-    assert_fails_with(
-        &update(&node, &whole, &rejected, second_end, &wrong),
-        "status: 401",
-    );
+    assert_fails_with(&update(&node, &rejected, last, &wrong), "status: 401");
     assert!(!rejected.exists(), "failed update wrote {rejected:?}");
-
-    node.rpc("invalidateblock", &[json!(node.hash(second_end))]);
-    node.mine(3);
-    let reorg_out = node.db("y.json");
-    assert_fails_with(
-        &update(&node, &whole, &reorg_out, node.height(), cookie),
-        "reorganized past the file's end",
-    );
-    assert!(!reorg_out.exists(), "failed update wrote {reorg_out:?}");
 }
 
 /// The mixed spend's four input types, joined as the fingerprint's family field.
@@ -217,25 +177,4 @@ fn has_mixed_spend(doc: &Value) -> bool {
                 .unwrap();
             family.split('+').collect::<HashSet<_>>() == mixed
         })
-}
-
-fn shares_a_grown_fingerprint(first: &Value, stepped: &Value) -> bool {
-    let grown = counts(stepped);
-    counts(first)
-        .into_iter()
-        .any(|(state, n)| grown.get(state).copied().unwrap_or(0) > n)
-}
-
-fn counts(doc: &Value) -> HashMap<&str, u64> {
-    doc["fingerprints"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|fingerprint| {
-            (
-                fingerprint["state"].as_str().unwrap(),
-                fingerprint["n"].as_u64().unwrap(),
-            )
-        })
-        .collect()
 }

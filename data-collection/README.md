@@ -39,10 +39,8 @@ block, so a killed run loses at most the work since its last commit (about
 ## Updating fingerprints.json
 
 ```bash
-# add blocks after the file's window, up to height 870000
-BITCOIN_RPC_COOKIE=~/.bitcoin/.cookie cargo run --release -- update fingerprints.json new.json --update-end 870000
-
-# omit --update-end to stop at tip - 5
+# count the 1000 blocks ending 5 below the tip
+BITCOIN_RPC_COOKIE=~/.bitcoin/.cookie cargo run --release -- update fingerprints.json --depth 1000
 ```
 
 `update` reaches the node with the same environment variables as `lookup`
@@ -57,24 +55,17 @@ rpcwhitelist=fingerprints:getblockchaininfo,getblockhash,getblock
 Each RPC call times out after 120 seconds.
 
 `update` reads blocks over RPC from a running node, with `getblock` at verbosity 3,
-so the node must keep the undo data for the new blocks (Bitcoin Core 23 or later).
-It reads `window.end_height` from the existing file and scans from the next
-block up to `--update-end`, counting each tx's fingerprint in memory with the
-same facet rules as `etl/fingerprints.sql` (`src/analysis/facets.rs`). It adds
-those counts to the file's per-fingerprint counts, re-ranks the ids, and extends
-the window. The
-result is written to the output path, overwriting it. With no new blocks it
-writes the file unchanged and succeeds.
+so the node must keep the undo data for those blocks. Responses are parsed with
+`corepc-types`' v30 types (Bitcoin Core 30). It reads no existing file: it scans
+the `--depth` blocks ending 5 below the tip (stopping early at block 1), counts
+each tx's fingerprint in memory with the same facet rules as
+`etl/fingerprints.sql` (`src/analysis/facets.rs`), and writes the ranked result
+to the output path, overwriting it.
 
-Stopping 5 blocks below the tip keeps reorgs out of the file in practice. As a
-backstop, the file records `window.end_hash`, and `update` refuses to run if the
-node's block at `end_height` has a different hash, since the counts cannot be
-unwound and the file has to be rebuilt. Files written before `end_hash` existed
-get a warning instead. Each fetched block must build on the previous one, so a
-reorg during the scan fails the run. Nothing checks that the node is on the same
-network as the existing file. The output is written to a unique temporary file
-beside the output and renamed into place, so updating a file in place will not
-leave a partial write.
+Stopping 5 blocks below the tip keeps reorgs out of the file in practice. Each
+fetched block must build on the previous one, so a reorg during the scan fails
+the run. The output is written to a unique temporary file beside the output and
+renamed into place, so readers never see a partial write.
 
 ## Tables
 

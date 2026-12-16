@@ -1,4 +1,4 @@
-//! Extend an existing fingerprints.json with blocks after its window.
+//! Write fingerprints.json from the blocks just below the node's tip.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -9,7 +9,7 @@ use std::time::Duration;
 use clap::Parser;
 use corepc_types::v30::{GetBlockVerboseThree, GetBlockchainInfo};
 use jsonrpc::Client;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::analysis::normalize::NormalizedTx;
@@ -17,72 +17,71 @@ use super::analysis::{State, facets};
 use super::lookup::{call, client};
 use super::{BlockOutcome, Progress, RowSink, analyze_txs, decode_verbose};
 
-/// Recent tip blocks omitted by default because they are most exposed to reorgs.
-const REORG_SAFETY_BLOCKS: i32 = 5;
+/// Recent tip blocks left out because they are most exposed to reorgs.
+const REORG_SAFETY_BLOCKS: i64 = 5;
 
 /// Time one RPC call may take. A verbosity-3 block runs to tens of MB.
 const RPC_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Parser)]
 pub(crate) struct UpdateArgs {
-    /// Existing fingerprints.json to extend.
-    prev_path: PathBuf,
-    /// Where to write the merged fingerprints.json. Overwritten if it exists.
+    /// Where to write fingerprints.json. Overwritten if it exists.
     out_path: PathBuf,
-    /// Last height to include. Omit to stop at tip - 5.
-    #[arg(long)]
-    update_end: Option<u32>,
+    /// Blocks to scan, ending 5 below the tip. Stops early at block 1.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    depth: u32,
 }
 
 /// The website's fingerprints.json.
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 struct Fingerprints {
     window: Window,
     total: u64,
+    unit: &'static str,
+    note: &'static str,
     fingerprints: Vec<Fingerprint>,
-    /// `unit`, `note`, and anything else, passed through untouched.
-    #[serde(flatten)]
-    rest: Map<String, Value>,
 }
 
 /// The blocks the counts cover.
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize)]
 struct Window {
     start_height: u32,
     end_height: u32,
     blocks: u64,
-    /// Hash of the block at `end_height`; absent in files written before it was recorded.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    end_hash: Option<String>,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 struct Fingerprint {
     state: State,
     n: u64,
     id: u64,
-    /// The facet fields; only `state` and `n` matter for merging.
     #[serde(flatten)]
     facets: Map<String, Value>,
 }
 
 pub(crate) fn update(args: UpdateArgs) -> Result<(), String> {
-    let text = std::fs::read_to_string(&args.prev_path)
-        .map_err(|e| format!("read {}: {e}", args.prev_path.display()))?;
-    let mut old: Fingerprints =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", args.prev_path.display()))?;
-
     let mut tally = Tally::default();
-    match scan_new_blocks(args.update_end, &old.window, &mut tally)? {
-        Some(window) => fuse(&mut old, tally, window)?,
-        None => eprintln!(
-            "no new blocks after height {}; writing the file unchanged",
-            old.window.end_height
-        ),
-    }
-
-    let bytes = serde_json::to_vec(&old).map_err(|e| e.to_string())?;
+    let window = scan(args.depth, &mut tally)?;
+    let bytes = serde_json::to_vec(&document(tally, window)?).map_err(|e| e.to_string())?;
     write_atomic(&args.out_path, &bytes)
+}
+
+/// `tally` ranked into the website's document for `window`.
+fn document(tally: Tally, window: Window) -> Result<Fingerprints, String> {
+    let fingerprints = tally.ranked();
+    let total = fingerprints
+        .iter()
+        .try_fold(0_u64, |total, fp| total.checked_add(fp.n))
+        .ok_or("fingerprint total overflowed u64")?;
+    Ok(Fingerprints {
+        window,
+        total,
+        // Same as etl/fingerprints.sql.
+        unit: "transactions",
+        note: "Each record is one fingerprint. Counts are transactions in the window. \
+               Values are the collector's column names; sets are joined with +.",
+        fingerprints,
+    })
 }
 
 /// Write through a unique sibling temp file, then atomically replace `path`.
@@ -179,59 +178,42 @@ impl RowSink for Tally {
     }
 }
 
-/// Count the blocks after `window` into `tally`, returning the window they cover,
-/// or `None` if there is nothing to scan.
-fn scan_new_blocks(
-    update_end: Option<u32>,
-    window: &Window,
-    tally: &mut Tally,
-) -> Result<Option<Window>, String> {
-    let (old_end, start) = next_height(window.end_height)?;
-
+/// Count `depth` blocks ending [`REORG_SAFETY_BLOCKS`] below the tip into `tally`,
+/// returning the window they cover.
+fn scan(depth: u32, tally: &mut Tally) -> Result<Window, String> {
     let client = client(RPC_TIMEOUT)?;
     let info: GetBlockchainInfo = call(&client, "getblockchaininfo", json!([]))?;
-    let tip = i32::try_from(info.blocks).map_err(|_| format!("tip {} does not fit in i32", info.blocks))?;
-    check_tip_contains(tip, old_end)?;
-    let old_end_hash: String = call(&client, "getblockhash", json!([old_end]))?;
-    check_end_hash(old_end, window.end_hash.as_deref(), &old_end_hash)?;
-    let end = end_height(update_end, tip)?;
-    if end < start {
-        return Ok(None);
-    }
+    let (start, end) = heights(info.blocks, depth)?;
 
     let blocks = (end - start + 1) as u64;
     eprintln!("scanning {blocks} block(s) from height {start} to {end}");
     let mut progress = Progress::new(blocks);
-    let mut prev_hash = old_end_hash;
+    let mut prev_hash: String = call(&client, "getblockhash", json!([start - 1]))?;
     for height in start..=end {
         let (hash, outcome) = scan_block(&client, height, &prev_hash, tally)?;
         progress.record(height, &outcome);
         prev_hash = hash;
     }
     progress.finish();
-    // `start` is at least 1, so both heights fit back in u32.
-    Ok(Some(Window {
+    // Both heights are at least 1.
+    Ok(Window {
         start_height: start as u32,
         end_height: end as u32,
         blocks,
-        end_hash: Some(prev_hash),
-    }))
+    })
 }
 
-fn next_height(old_end: u32) -> Result<(i32, i32), String> {
-    let old_end =
-        i32::try_from(old_end).map_err(|_| format!("end_height {old_end} does not fit in i32"))?;
-    let start = old_end
-        .checked_add(1)
-        .ok_or_else(|| format!("end_height {old_end} cannot be extended"))?;
-    Ok((old_end, start))
-}
-
-fn check_tip_contains(tip: i32, height: i32) -> Result<(), String> {
-    if tip < height {
-        return Err(format!("no block at height {height} on this node"));
+/// First and last height to scan below `tip`. Skips genesis, whose coinbase is never counted.
+fn heights(tip: i64, depth: u32) -> Result<(i32, i32), String> {
+    let end = tip - REORG_SAFETY_BLOCKS;
+    if end < 1 {
+        return Err(format!(
+            "tip {tip} has no blocks {REORG_SAFETY_BLOCKS} below it"
+        ));
     }
-    Ok(())
+    let start = (end - i64::from(depth) + 1).max(1);
+    let end = i32::try_from(end).map_err(|_| format!("height {end} does not fit in i32"))?;
+    Ok((start as i32, end))
 }
 
 /// Fetch block `height` and analyze it into `sink`, returning its hash.
@@ -246,7 +228,12 @@ fn scan_block(
 ) -> Result<(String, BlockOutcome), String> {
     let hash: String = call(client, "getblockhash", json!([height]))?;
     let block: GetBlockVerboseThree = call(client, "getblock", json!([hash, 3]))?;
-    check_previous_hash(height, &hash, prev_hash, block.previous_block_hash.as_deref())?;
+    check_previous_hash(
+        height,
+        &hash,
+        prev_hash,
+        block.previous_block_hash.as_deref(),
+    )?;
     let (txs, prevouts): (Vec<_>, Vec<_>) = block
         .tx
         .iter()
@@ -273,165 +260,22 @@ fn check_previous_hash(
     Ok(())
 }
 
-/// The file's counts include its last block, so it must still be on the node's chain.
-fn check_end_hash(old_end: i32, end_hash: Option<&str>, node_hash: &str) -> Result<(), String> {
-    let Some(hash) = end_hash else {
-        eprintln!(
-            "warning: file has no window.end_hash, so a reorg at height {old_end} cannot be detected"
-        );
-        return Ok(());
-    };
-    if node_hash != hash {
-        return Err(format!(
-            "block {old_end} is {node_hash} on this node but {hash} in the file; \
-             the chain reorganized past the file's end, so rebuild it with `start`"
-        ));
-    }
-    Ok(())
-}
-
-/// Last height to scan: `--update-end`, or [`REORG_SAFETY_BLOCKS`] below the tip.
-fn end_height(update_end: Option<u32>, tip: i32) -> Result<i32, String> {
-    let Some(end) = update_end else {
-        return Ok(tip - REORG_SAFETY_BLOCKS);
-    };
-    let end = i32::try_from(end).map_err(|_| format!("update_end {end} does not fit in i32"))?;
-    if end > tip {
-        return Err(format!("update_end {end} is above the chain tip {tip}"));
-    }
-    Ok(end)
-}
-
-/// Add `old`'s counts to `new`, re-rank, and extend `old`'s window by `window`.
-fn fuse(old: &mut Fingerprints, mut new: Tally, window: Window) -> Result<(), String> {
-    for Fingerprint {
-        state, n, facets, ..
-    } in std::mem::take(&mut old.fingerprints)
-    {
-        new.add(state, n, || facets)?;
-    }
-    let ranked = new.ranked();
-
-    old.total = ranked
-        .iter()
-        .try_fold(0_u64, |total, fingerprint| total.checked_add(fingerprint.n))
-        .ok_or_else(|| "merged fingerprint total overflowed u64".to_string())?;
-    old.window.end_height = window.end_height;
-    old.window.end_hash = window.end_hash;
-    old.window.blocks = old
-        .window
-        .blocks
-        .checked_add(window.blocks)
-        .ok_or_else(|| "merged block count overflowed u64".to_string())?;
-    old.fingerprints = ranked;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::analysis::schema_ref;
     use crate::tests::{db_path, feed};
 
-    /// Synthetic blocks `start..=end` counted, and the window they cover.
-    fn scan(start: i32, end: i32) -> (Tally, Window) {
-        let mut tally = Tally::default();
-        feed(&mut tally, end, start);
-        let window = Window {
-            start_height: start as u32,
-            end_height: end as u32,
-            blocks: (end - start + 1) as u64,
-            end_hash: Some(format!("hash{end}")),
-        };
-        (tally, window)
-    }
-
-    /// A file covering only genesis, which holds no counted txs.
-    fn seed() -> Fingerprints {
-        Fingerprints {
-            window: Window {
-                start_height: 0,
-                end_height: 0,
-                blocks: 1,
-                end_hash: Some("hash0".into()),
-            },
-            total: 0,
-            fingerprints: Vec::new(),
-            rest: Map::new(),
-        }
-    }
-
-    fn fused(mut file: Fingerprints, start: i32, end: i32) -> Fingerprints {
-        let (tally, window) = scan(start, end);
-        fuse(&mut file, tally, window).unwrap();
-        file
-    }
-
-    fn update_args(prev_path: &Path, out_path: &Path) -> UpdateArgs {
-        UpdateArgs {
-            prev_path: prev_path.to_owned(),
-            out_path: out_path.to_owned(),
-            update_end: None,
-        }
-    }
-
     #[test]
-    fn malformed_and_incomplete_json_are_rejected() {
-        let dir = tempfile::tempdir().unwrap();
-        let prev = dir.path().join("fingerprints.json");
-        let out = dir.path().join("out.json");
-
-        let err = update(update_args(&prev, &out)).unwrap_err();
-        assert!(
-            err.starts_with(&format!("read {}:", prev.display())),
-            "{err}"
-        );
-
-        std::fs::write(&prev, "{").unwrap();
-        let err = update(update_args(&prev, &out)).unwrap_err();
-        assert!(err.starts_with(&format!("{}:", prev.display())), "{err}");
-
-        let missing_fingerprints =
-            r#"{"window":{"start_height":10,"end_height":11,"blocks":2},"total":0}"#;
-        std::fs::write(&prev, missing_fingerprints).unwrap();
-        let err = update(update_args(&prev, &out)).unwrap_err();
-        assert!(err.contains("missing field `fingerprints`"), "{err}");
-        assert!(!out.exists());
-
-        // `end_hash` is the one intentionally optional field for files made before it existed.
-        let without_end_hash = r#"{
-            "window":{"start_height":10,"end_height":11,"blocks":2},
-            "total":0,
-            "fingerprints":[]
-        }"#;
-        assert!(serde_json::from_str::<Fingerprints>(without_end_hash).is_ok());
-    }
-
-    #[test]
-    fn end_height_defaults_below_tip() {
-        assert_eq!(end_height(None, 100), Ok(100 - REORG_SAFETY_BLOCKS));
-        assert_eq!(end_height(Some(90), 100), Ok(90));
-        assert_eq!(end_height(Some(100), 100), Ok(100));
-        let err = end_height(Some(101), 100).unwrap_err();
-        assert!(err.contains("above the chain tip"), "{err}");
-        let err = end_height(Some(u32::MAX), i32::MAX).unwrap_err();
+    fn heights_end_below_tip_and_stop_at_block_1() {
+        assert_eq!(heights(100, 10), Ok((86, 95)));
+        assert_eq!(heights(100, 1), Ok((95, 95)));
+        assert_eq!(heights(100, 1000), Ok((1, 95)));
+        assert_eq!(heights(6, 3), Ok((1, 1)));
+        let err = heights(5, 3).unwrap_err();
+        assert!(err.contains("no blocks 5 below"), "{err}");
+        let err = heights(i64::from(i32::MAX) + 10, 1).unwrap_err();
         assert!(err.contains("does not fit in i32"), "{err}");
-    }
-
-    #[test]
-    fn next_height_rejects_values_that_cannot_be_extended() {
-        assert_eq!(next_height(9), Ok((9, 10)));
-        let err = next_height(i32::MAX as u32).unwrap_err();
-        assert!(err.contains("cannot be extended"), "{err}");
-        let err = next_height(u32::MAX).unwrap_err();
-        assert!(err.contains("does not fit in i32"), "{err}");
-    }
-
-    #[test]
-    fn node_tip_must_contain_the_file_end() {
-        assert_eq!(check_tip_contains(9, 9), Ok(()));
-        let err = check_tip_contains(8, 9).unwrap_err();
-        assert_eq!(err, "no block at height 9 on this node");
     }
 
     #[test]
@@ -445,52 +289,40 @@ mod tests {
     }
 
     #[test]
-    fn end_hash_must_match_the_node() {
-        assert_eq!(check_end_hash(9, Some("aa"), "aa"), Ok(()));
-        let err = check_end_hash(9, Some("aa"), "bb").unwrap_err();
-        assert!(err.contains("reorganized past the file's end"), "{err}");
-        // Files written before `end_hash` existed only get a warning.
-        assert_eq!(check_end_hash(9, None, "bb"), Ok(()));
-    }
-
-    /// Updating in two steps must equal one update over both ranges.
-    #[test]
-    fn fuse_matches_single_scan() {
-        let whole = fused(seed(), 1, 20);
-        let stepped = fused(fused(seed(), 1, 9), 10, 20);
-        assert_eq!(stepped, whole);
-        assert_eq!(whole.window.end_height, 20);
-        assert_eq!(whole.window.blocks, 21);
-        assert_eq!(whole.window.end_hash.as_deref(), Some("hash20"));
-        assert_eq!(whole.total, (1..=20).map(|h| (h % 3) as u64).sum::<u64>());
-    }
-
-    /// Blocks with only a coinbase extend the window without counting anything.
-    #[test]
-    fn fuse_extends_window_over_empty_blocks() {
-        let mut file = seed();
-        let (_, window) = scan(3, 3);
-        fuse(&mut file, Tally::default(), window).unwrap();
-        assert_eq!(file.window.end_height, 3);
-        assert_eq!(file.window.blocks, 2);
-        assert_eq!(file.total, 0);
-        assert!(file.fingerprints.is_empty());
+    fn document_ranks_and_totals() {
+        let mut tally = Tally::default();
+        feed(&mut tally, 20, 1);
+        let window = Window {
+            start_height: 1,
+            end_height: 20,
+            blocks: 20,
+        };
+        let doc = document(tally, window).unwrap();
+        assert_eq!(doc.total, (1..=20).map(|h| (h % 3) as u64).sum::<u64>());
+        assert_eq!(
+            doc.total,
+            doc.fingerprints.iter().map(|fp| fp.n).sum::<u64>()
+        );
+        for (id, fp) in doc.fingerprints.iter().enumerate() {
+            assert_eq!(fp.id, id as u64);
+        }
+        assert!(doc.fingerprints.windows(2).all(|w| w[0].n >= w[1].n));
     }
 
     #[test]
-    fn fuse_reports_count_and_block_overflow() {
-        let mut old = fused(seed(), 1, 1);
-        old.fingerprints[0].n = u64::MAX;
-        let (tally, window) = scan(2, 2);
-        let err = fuse(&mut old, tally, window).unwrap_err();
-        assert!(err.contains("count for fingerprint"), "{err}");
-        assert!(err.contains("overflowed u64"), "{err}");
-
-        let mut old = fused(seed(), 1, 1);
-        old.window.blocks = u64::MAX;
-        let (tally, window) = scan(2, 2);
-        let err = fuse(&mut old, tally, window).unwrap_err();
-        assert_eq!(err, "merged block count overflowed u64");
+    fn document_reports_total_overflow() {
+        let mut tally = Tally::default();
+        tally.add("a".into(), u64::MAX, Map::new).unwrap();
+        tally.add("b".into(), 1, Map::new).unwrap();
+        let window = Window {
+            start_height: 1,
+            end_height: 1,
+            blocks: 1,
+        };
+        assert_eq!(
+            document(tally, window).unwrap_err(),
+            "fingerprint total overflowed u64"
+        );
     }
 
     /// One known normalized row must produce the website's exact fingerprint.
@@ -515,9 +347,12 @@ mod tests {
         tally
             .push(1, &NormalizedTx { block_height: 1, x }, columns)
             .unwrap();
-        let mut document = seed();
-        let (_, window) = scan(1, 1);
-        fuse(&mut document, tally, window).unwrap();
+        let window = Window {
+            start_height: 1,
+            end_height: 1,
+            blocks: 1,
+        };
+        let document = document(tally, window).unwrap();
 
         assert_eq!(document.total, 1);
         assert_eq!(document.fingerprints.len(), 1);
