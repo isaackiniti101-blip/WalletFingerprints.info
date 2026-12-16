@@ -131,7 +131,7 @@ fn run() -> Result<(), String> {
     match Cli::parse().command {
         Command::Start(args) => run_start(args),
         Command::Resume(args) => run_resume(args),
-        Command::Update(args) => update::update(args),
+        Command::Update(args) => update::update(args).map_err(|e| e.to_string()),
         Command::Schema => {
             let schema = schema();
             println!(

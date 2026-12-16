@@ -48,12 +48,7 @@ impl fmt::Display for Failure {
     }
 }
 
-/// For callers that report errors as text, such as `update`.
-impl From<Failure> for String {
-    fn from(f: Failure) -> String {
-        f.to_string()
-    }
-}
+impl std::error::Error for Failure {}
 
 /// A non-empty environment variable.
 fn env(name: &str) -> Option<String> {

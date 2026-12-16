@@ -12,12 +12,46 @@ use serde_json::{Map, Value, json};
 
 use super::analysis::normalize::NormalizedTx;
 use super::analysis::{State, facets};
-use super::lookup::{call, client};
+use super::lookup::{Failure, call, client};
 use super::{BlockOutcome, Progress, RowSink, analyze_txs, decode_verbose};
 
 const REORG_SAFETY_BLOCKS: i64 = 5;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(120);
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Error {
+    #[error(transparent)]
+    Rpc(#[from] Failure),
+    #[error("tip {0} has no blocks {REORG_SAFETY_BLOCKS} below it")]
+    TipTooLow(i64),
+    #[error("height {0} does not fit in i32")]
+    HeightOutOfRange(i64),
+    #[error(
+        "block {height} ({hash}) does not build on {expected}; the chain reorganized during the scan, so rerun"
+    )]
+    Reorg {
+        height: i32,
+        hash: String,
+        expected: String,
+    },
+    #[error("block {hash}: {reason}")]
+    Decode { hash: String, reason: String },
+    #[error("{0}")]
+    Analysis(String),
+    #[error("count for fingerprint {0:?} overflowed u64")]
+    CountOverflow(State),
+    #[error("fingerprint total overflowed u64")]
+    TotalOverflow,
+    #[error("serialize fingerprints.json: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("{action} {}: {source}", path.display())]
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        source: std::io::Error,
+    },
+}
 
 #[derive(Debug, Parser)]
 pub(crate) struct UpdateArgs {
@@ -53,19 +87,19 @@ struct Fingerprint {
     facets: Map<String, Value>,
 }
 
-pub(crate) fn update(args: UpdateArgs) -> Result<(), String> {
+pub(crate) fn update(args: UpdateArgs) -> Result<(), Error> {
     let mut tally = Tally::default();
     let window = scan(args.depth, &mut tally)?;
-    let bytes = serde_json::to_vec(&document(tally, window)?).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec(&document(tally, window)?)?;
     write_atomic(&args.out_path, &bytes)
 }
 
-fn document(tally: Tally, window: Window) -> Result<Fingerprints, String> {
+fn document(tally: Tally, window: Window) -> Result<Fingerprints, Error> {
     let fingerprints = tally.ranked();
     let total = fingerprints
         .iter()
         .try_fold(0_u64, |total, fp| total.checked_add(fp.n))
-        .ok_or("fingerprint total overflowed u64")?;
+        .ok_or(Error::TotalOverflow)?;
     Ok(Fingerprints {
         window,
         total,
@@ -77,7 +111,14 @@ fn document(tally: Tally, window: Window) -> Result<Fingerprints, String> {
     })
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    let io = |action| {
+        move |source| Error::Io {
+            action,
+            path: path.to_owned(),
+            source,
+        }
+    };
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -90,19 +131,18 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     }
     let mut tmp = builder
         .tempfile_in(parent)
-        .map_err(|e| format!("create temporary file beside {}: {e}", path.display()))?;
+        .map_err(io("create temporary file beside"))?;
     if let Ok(existing) = std::fs::metadata(path) {
         tmp.as_file()
             .set_permissions(existing.permissions())
-            .map_err(|e| format!("copy permissions of {}: {e}", path.display()))?;
+            .map_err(io("copy permissions of"))?;
     }
     tmp.write_all(bytes)
-        .map_err(|e| format!("write temporary file for {}: {e}", path.display()))?;
+        .map_err(io("write temporary file for"))?;
     tmp.as_file()
         .sync_all()
-        .map_err(|e| format!("sync temporary file for {}: {e}", path.display()))?;
-    tmp.persist(path)
-        .map_err(|e| format!("replace {}: {}", path.display(), e.error))?;
+        .map_err(io("sync temporary file for"))?;
+    tmp.persist(path).map_err(|e| io("replace")(e.error))?;
     Ok(())
 }
 
@@ -115,13 +155,13 @@ impl Tally {
         state: State,
         n: u64,
         fields: impl FnOnce() -> Map<String, Value>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Error> {
         match self.0.entry(state) {
             Entry::Occupied(mut e) => {
                 let fp = e.get_mut();
-                fp.n = fp.n.checked_add(n).ok_or_else(|| {
-                    format!("count for fingerprint {:?} overflowed u64", fp.state)
-                })?;
+                fp.n =
+                    fp.n.checked_add(n)
+                        .ok_or_else(|| Error::CountOverflow(fp.state.clone()))?;
             }
             Entry::Vacant(e) => {
                 let state = e.key().clone();
@@ -153,6 +193,7 @@ impl RowSink for Tally {
             Ok(Value::Object(fields)) => fields,
             _ => unreachable!("Facets serializes to an object"),
         })
+        .map_err(|e| e.to_string())
     }
 
     fn end_block(&mut self, _: &BlockOutcome) -> Result<(), String> {
@@ -164,7 +205,7 @@ impl RowSink for Tally {
     }
 }
 
-fn scan(depth: u32, tally: &mut Tally) -> Result<Window, String> {
+fn scan(depth: u32, tally: &mut Tally) -> Result<Window, Error> {
     let client = client(RPC_TIMEOUT)?;
     let info: GetBlockchainInfo = call(&client, "getblockchaininfo", json!([]))?;
     let (start, end) = heights(info.blocks, depth)?;
@@ -187,15 +228,13 @@ fn scan(depth: u32, tally: &mut Tally) -> Result<Window, String> {
     })
 }
 
-fn heights(tip: i64, depth: u32) -> Result<(i32, i32), String> {
+fn heights(tip: i64, depth: u32) -> Result<(i32, i32), Error> {
     let end = tip - REORG_SAFETY_BLOCKS;
     if end < 1 {
-        return Err(format!(
-            "tip {tip} has no blocks {REORG_SAFETY_BLOCKS} below it"
-        ));
+        return Err(Error::TipTooLow(tip));
     }
     let start = (end - i64::from(depth) + 1).max(1);
-    let end = i32::try_from(end).map_err(|_| format!("height {end} does not fit in i32"))?;
+    let end = i32::try_from(end).map_err(|_| Error::HeightOutOfRange(end))?;
     Ok((start as i32, end))
 }
 
@@ -204,7 +243,7 @@ fn scan_block(
     height: i32,
     prev_hash: &str,
     sink: &mut dyn RowSink,
-) -> Result<(String, BlockOutcome), String> {
+) -> Result<(String, BlockOutcome), Error> {
     let hash: String = call(client, "getblockhash", json!([height]))?;
     let block: GetBlockVerboseThree = call(client, "getblock", json!([hash, 3]))?;
     check_previous_hash(
@@ -218,10 +257,14 @@ fn scan_block(
         .iter()
         .map(|t| decode_verbose(&t.transaction))
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("block {hash}: {e}"))?
+        .map_err(|reason| Error::Decode {
+            hash: hash.clone(),
+            reason,
+        })?
         .into_iter()
         .unzip();
-    let outcome = analyze_txs(height, hash.clone(), &txs, &prevouts, sink)?;
+    let outcome =
+        analyze_txs(height, hash.clone(), &txs, &prevouts, sink).map_err(Error::Analysis)?;
     Ok((hash, outcome))
 }
 
@@ -230,11 +273,13 @@ fn check_previous_hash(
     hash: &str,
     expected: &str,
     actual: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     if actual != Some(expected) {
-        return Err(format!(
-            "block {height} ({hash}) does not build on {expected}; the chain reorganized during the scan, so rerun"
-        ));
+        return Err(Error::Reorg {
+            height,
+            hash: hash.into(),
+            expected: expected.into(),
+        });
     }
     Ok(())
 }
@@ -247,23 +292,24 @@ mod tests {
 
     #[test]
     fn heights_end_below_tip_and_stop_at_block_1() {
-        assert_eq!(heights(100, 10), Ok((86, 95)));
-        assert_eq!(heights(100, 1), Ok((95, 95)));
-        assert_eq!(heights(100, 1000), Ok((1, 95)));
-        assert_eq!(heights(6, 3), Ok((1, 1)));
-        let err = heights(5, 3).unwrap_err();
-        assert!(err.contains("no blocks 5 below"), "{err}");
-        let err = heights(i64::from(i32::MAX) + 10, 1).unwrap_err();
-        assert!(err.contains("does not fit in i32"), "{err}");
+        assert_eq!(heights(100, 10).unwrap(), (86, 95));
+        assert_eq!(heights(100, 1).unwrap(), (95, 95));
+        assert_eq!(heights(100, 1000).unwrap(), (1, 95));
+        assert_eq!(heights(6, 3).unwrap(), (1, 1));
+        assert!(matches!(heights(5, 3), Err(Error::TipTooLow(5))));
+        assert!(matches!(
+            heights(i64::from(i32::MAX) + 10, 1),
+            Err(Error::HeightOutOfRange(_))
+        ));
     }
 
     #[test]
     fn scanned_block_must_extend_the_previous_hash() {
-        assert_eq!(check_previous_hash(10, "bb", "aa", Some("aa")), Ok(()));
+        check_previous_hash(10, "bb", "aa", Some("aa")).unwrap();
         for actual in [Some("cc"), None] {
             let err = check_previous_hash(10, "bb", "aa", actual).unwrap_err();
-            assert!(err.contains("does not build on aa"), "{err}");
-            assert!(err.contains("reorganized during the scan"), "{err}");
+            assert!(matches!(err, Error::Reorg { height: 10, .. }), "{err}");
+            assert!(err.to_string().contains("does not build on aa"), "{err}");
         }
     }
 
@@ -298,10 +344,7 @@ mod tests {
             end_height: 1,
             blocks: 1,
         };
-        assert_eq!(
-            document(tally, window).unwrap_err(),
-            "fingerprint total overflowed u64"
-        );
+        assert!(matches!(document(tally, window), Err(Error::TotalOverflow)));
     }
 
     #[test]
@@ -409,7 +452,13 @@ mod tests {
         let destination = parent.path().join("missing/out.json");
         let err = write_atomic(&destination, b"new").unwrap_err();
         assert!(
-            err.starts_with("create temporary file beside"),
+            matches!(
+                err,
+                Error::Io {
+                    action: "create temporary file beside",
+                    ..
+                }
+            ),
             "unexpected error: {err}"
         );
         assert!(!destination.exists());
