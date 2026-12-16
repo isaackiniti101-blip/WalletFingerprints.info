@@ -1,5 +1,3 @@
-//! Write fingerprints.json from the blocks just below the node's tip.
-
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::io::Write;
@@ -17,10 +15,8 @@ use super::analysis::{State, facets};
 use super::lookup::{call, client};
 use super::{BlockOutcome, Progress, RowSink, analyze_txs, decode_verbose};
 
-/// Recent tip blocks left out because they are most exposed to reorgs.
 const REORG_SAFETY_BLOCKS: i64 = 5;
 
-/// Time one RPC call may take. A verbosity-3 block runs to tens of MB.
 const RPC_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Parser)]
@@ -32,7 +28,6 @@ pub(crate) struct UpdateArgs {
     depth: u32,
 }
 
-/// The website's fingerprints.json.
 #[derive(Debug, Serialize)]
 struct Fingerprints {
     window: Window,
@@ -42,7 +37,6 @@ struct Fingerprints {
     fingerprints: Vec<Fingerprint>,
 }
 
-/// The blocks the counts cover.
 #[derive(Debug, PartialEq, Serialize)]
 struct Window {
     start_height: u32,
@@ -66,7 +60,6 @@ pub(crate) fn update(args: UpdateArgs) -> Result<(), String> {
     write_atomic(&args.out_path, &bytes)
 }
 
-/// `tally` ranked into the website's document for `window`.
 fn document(tally: Tally, window: Window) -> Result<Fingerprints, String> {
     let fingerprints = tally.ranked();
     let total = fingerprints
@@ -84,10 +77,6 @@ fn document(tally: Tally, window: Window) -> Result<Fingerprints, String> {
     })
 }
 
-/// Write through a unique sibling temp file, then atomically replace `path`.
-///
-/// Keeps an existing file's permissions. A new file gets the umask default, as with
-/// `std::fs::write`, rather than the temp file's owner-only mode.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
@@ -117,12 +106,10 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Fingerprint counts keyed by state.
 #[derive(Default)]
 struct Tally(HashMap<State, Fingerprint>);
 
 impl Tally {
-    /// Add `n` txs to `state`, taking its facet fields from `fields` if it is new.
     fn add(
         &mut self,
         state: State,
@@ -149,7 +136,6 @@ impl Tally {
         Ok(())
     }
 
-    /// Fingerprints by count descending, then state, with ids in that order.
     fn ranked(self) -> Vec<Fingerprint> {
         let mut ranked: Vec<Fingerprint> = self.0.into_values().collect();
         ranked.sort_by(|a, b| b.n.cmp(&a.n).then_with(|| a.state.cmp(&b.state)));
@@ -178,8 +164,6 @@ impl RowSink for Tally {
     }
 }
 
-/// Count `depth` blocks ending [`REORG_SAFETY_BLOCKS`] below the tip into `tally`,
-/// returning the window they cover.
 fn scan(depth: u32, tally: &mut Tally) -> Result<Window, String> {
     let client = client(RPC_TIMEOUT)?;
     let info: GetBlockchainInfo = call(&client, "getblockchaininfo", json!([]))?;
@@ -203,7 +187,6 @@ fn scan(depth: u32, tally: &mut Tally) -> Result<Window, String> {
     })
 }
 
-/// First and last height to scan below `tip`. Skips genesis, whose coinbase is never counted.
 fn heights(tip: i64, depth: u32) -> Result<(i32, i32), String> {
     let end = tip - REORG_SAFETY_BLOCKS;
     if end < 1 {
@@ -216,10 +199,6 @@ fn heights(tip: i64, depth: u32) -> Result<(i32, i32), String> {
     Ok((start as i32, end))
 }
 
-/// Fetch block `height` and analyze it into `sink`, returning its hash.
-///
-/// Blocks are fetched by height one call at a time, so each must build on
-/// `prev_hash` or the chain changed under the scan.
 fn scan_block(
     client: &Client,
     height: i32,
@@ -325,7 +304,6 @@ mod tests {
         );
     }
 
-    /// One known normalized row must produce the website's exact fingerprint.
     #[test]
     fn tally_has_an_independent_fingerprint_oracle() {
         let columns = &schema_ref().columns;
