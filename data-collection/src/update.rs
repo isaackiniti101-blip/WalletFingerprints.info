@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::Parser;
+use corepc_types::v30::{GetBlockVerboseThree, GetBlockchainInfo};
 use jsonrpc::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -14,27 +15,13 @@ use serde_json::{Map, Value, json};
 use super::analysis::normalize::NormalizedTx;
 use super::analysis::{State, facets};
 use super::lookup::{call, client};
-use super::{BlockOutcome, Progress, RowSink, VerboseTx, analyze_txs, decode_verbose};
+use super::{BlockOutcome, Progress, RowSink, analyze_txs, decode_verbose};
 
 /// Recent tip blocks omitted by default because they are most exposed to reorgs.
 const REORG_SAFETY_BLOCKS: i32 = 5;
 
 /// Time one RPC call may take. A verbosity-3 block runs to tens of MB.
 const RPC_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// `getblockchaininfo`, the fields the scan needs.
-#[derive(Deserialize)]
-struct ChainInfo {
-    /// Tip height.
-    blocks: i32,
-}
-
-/// `getblock` at verbosity 3: each tx with the outputs its inputs spend.
-#[derive(Deserialize)]
-struct RpcBlock {
-    previousblockhash: Option<String>,
-    tx: Vec<VerboseTx>,
-}
 
 #[derive(Debug, Parser)]
 pub(crate) struct UpdateArgs {
@@ -202,11 +189,12 @@ fn scan_new_blocks(
     let (old_end, start) = next_height(window.end_height)?;
 
     let client = client(RPC_TIMEOUT)?;
-    let info: ChainInfo = call(&client, "getblockchaininfo", json!([]))?;
-    check_tip_contains(info.blocks, old_end)?;
+    let info: GetBlockchainInfo = call(&client, "getblockchaininfo", json!([]))?;
+    let tip = i32::try_from(info.blocks).map_err(|_| format!("tip {} does not fit in i32", info.blocks))?;
+    check_tip_contains(tip, old_end)?;
     let old_end_hash: String = call(&client, "getblockhash", json!([old_end]))?;
     check_end_hash(old_end, window.end_hash.as_deref(), &old_end_hash)?;
-    let end = end_height(update_end, info.blocks)?;
+    let end = end_height(update_end, tip)?;
     if end < start {
         return Ok(None);
     }
@@ -257,12 +245,12 @@ fn scan_block(
     sink: &mut dyn RowSink,
 ) -> Result<(String, BlockOutcome), String> {
     let hash: String = call(client, "getblockhash", json!([height]))?;
-    let block: RpcBlock = call(client, "getblock", json!([hash, 3]))?;
-    check_previous_hash(height, &hash, prev_hash, block.previousblockhash.as_deref())?;
+    let block: GetBlockVerboseThree = call(client, "getblock", json!([hash, 3]))?;
+    check_previous_hash(height, &hash, prev_hash, block.previous_block_hash.as_deref())?;
     let (txs, prevouts): (Vec<_>, Vec<_>) = block
         .tx
         .iter()
-        .map(decode_verbose)
+        .map(|t| decode_verbose(&t.transaction))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("block {hash}: {e}"))?
         .into_iter()

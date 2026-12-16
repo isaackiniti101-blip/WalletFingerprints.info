@@ -10,6 +10,7 @@ dependencies = [
  "bitcoinkernel",
  "clap",
  "corepc-node",
+ "corepc-types",
  "duckdb",
  "hex",
  "jsonrpc",

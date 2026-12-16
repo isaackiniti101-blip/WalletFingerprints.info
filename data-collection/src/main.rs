@@ -23,19 +23,13 @@ use duckdb::arrow::datatypes::{DataType, Field, Schema};
 use duckdb::arrow::record_batch::RecordBatch;
 use duckdb::{Connection, params};
 use rayon::prelude::*;
-use serde::Deserialize;
+use corepc_types::v30::GetRawTransactionVerboseWithPrevout as VerboseTx;
 
-/// Deserializes from the `chain` names Bitcoin Core's RPC reports.
-#[derive(Debug, Clone, Copy, ValueEnum, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, ValueEnum)]
 enum CliChainType {
-    #[serde(rename = "main")]
     Mainnet,
-    // There is no testnet4 variant; only `update`'s temporary scan file records it.
-    #[serde(rename = "test", alias = "testnet4")]
     Testnet,
-    #[serde(rename = "signet")]
     Signet,
-    #[serde(rename = "regtest")]
     Regtest,
 }
 
@@ -163,31 +157,6 @@ fn run() -> Result<(), String> {
     }
 }
 
-/// The parts of a `getrawtransaction` verbosity 2 result that [`analyze_verbose`] reads.
-#[derive(Debug, Deserialize)]
-struct VerboseTx {
-    hex: String,
-    vin: Vec<VerboseTxIn>,
-}
-
-#[derive(Debug, Deserialize)]
-struct VerboseTxIn {
-    prevout: Option<VerbosePrevout>,
-}
-
-#[derive(Debug, Deserialize)]
-struct VerbosePrevout {
-    /// BTC, as bitcoind prints it.
-    value: f64,
-    #[serde(rename = "scriptPubKey")]
-    script_pubkey: VerboseScript,
-}
-
-#[derive(Debug, Deserialize)]
-struct VerboseScript {
-    hex: String,
-}
-
 /// Fingerprint facets of `verbose`, with its locktime judged against `block_height`.
 ///
 /// Every input needs `vin[].prevout`.
@@ -211,15 +180,15 @@ fn decode_verbose(
     if tx.is_coinbase() {
         return Ok((tx, Vec::new()));
     }
-    if verbose.vin.len() != tx.input.len() {
+    if verbose.inputs.len() != tx.input.len() {
         return Err(format!(
             "{} vin entries for {} inputs",
-            verbose.vin.len(),
+            verbose.inputs.len(),
             tx.input.len()
         ));
     }
     let prevouts = verbose
-        .vin
+        .inputs
         .iter()
         .enumerate()
         .map(|(i, vin)| {
@@ -1308,7 +1277,8 @@ mod tests {
     fn analyze_reads_verbose_tx() {
         let input = r#"{
             "hex": "020000000001013179f471ed8a44cd8e4e6772eccd94767593791937e7414c9472bb69ddfcc4390000000000fdffffff0200e1f5050000000016001443f78f9fb859267d13d5d6f67ed6366dc68debaa3f0e102401000000160014e94f1d40dd05446c22f5613c00d6d4130cba225a0247304402203147d621d5df19579f20345272a923b67b3fa618e5efa1a6f5e3ce27ca1f08d002203dec333a36510528e194bcd857e11dde2f1f59be212f629db19f0dc58a53414301210249cc1ee8c732327d4047f8fd8c6688baef5d3c79083a4f8454b69e866d407db765000000",
-            "vin": [{"prevout": {"value": 50.00000000, "scriptPubKey": {"hex": "001443f78f9fb859267d13d5d6f67ed6366dc68debaa"}}}]
+            "vin": [{"sequence": 4294967293, "prevout": {"generated": false, "height": 101, "value": 50.00000000, "scriptPubKey": {"asm": "", "hex": "001443f78f9fb859267d13d5d6f67ed6366dc68debaa", "type": "witness_v0_keyhash"}}}],
+            "txid": "", "hash": "", "size": 0, "vsize": 0, "weight": 0, "version": 2, "locktime": 101, "vout": []
         }"#;
         let analyze = |tx: &str| analyze_verbose(&serde_json::from_str(tx).unwrap(), 102);
         let f = analyze(input).unwrap();
@@ -1321,9 +1291,9 @@ mod tests {
             })
         );
 
-        let no_prevout = input.replace(r#"{"prevout": {"value": 50.00000000, "scriptPubKey": {"hex": "001443f78f9fb859267d13d5d6f67ed6366dc68debaa"}}}"#, "{}");
+        let no_prevout = input.replace(r#"{"sequence": 4294967293, "prevout": {"generated": false, "height": 101, "value": 50.00000000, "scriptPubKey": {"asm": "", "hex": "001443f78f9fb859267d13d5d6f67ed6366dc68debaa", "type": "witness_v0_keyhash"}}}"#, r#"{"sequence": 4294967293}"#);
         assert!(analyze(&no_prevout).unwrap_err().contains("no prevout"));
-        let extra_vin = input.replace(r#""vin": [{"#, r#""vin": [{}, {"#);
+        let extra_vin = input.replace(r#""vin": [{"#, r#""vin": [{"sequence": 0}, {"#);
         assert!(analyze(&extra_vin).unwrap_err().contains("2 vin entries"));
     }
 

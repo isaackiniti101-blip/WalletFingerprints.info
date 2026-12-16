@@ -150,10 +150,9 @@ pub fn lookup(txid: &str) -> Result<Value, Failure> {
     let block_height = match &block_hash {
         Some(hash) => call::<Value>(&client, "getblockheader", json!([hash]))?["height"].as_i64(),
         None => {
-            fill_prevouts(&client, &mut tx)?;
-            call::<Value>(&client, "getblockcount", json!([]))?
-                .as_i64()
-                .map(|tip| tip + 1)
+            let tip: i64 = call(&client, "getblockcount", json!([]))?;
+            fill_prevouts(&client, &mut tx, tip)?;
+            Some(tip + 1)
         }
     }
     .ok_or_else(|| failure(502, "bitcoind error", "no block height".to_string()))?;
@@ -174,7 +173,7 @@ pub fn lookup(txid: &str) -> Result<Value, Failure> {
 /// Set `vin[].prevout` from the parent txs, in one batch.
 ///
 /// bitcoind sets it only from block undo data, so mempool txs lack it.
-fn fill_prevouts(client: &Client, tx: &mut Value) -> Result<(), Failure> {
+fn fill_prevouts(client: &Client, tx: &mut Value, tip: i64) -> Result<(), Failure> {
     let Some(vins) = tx["vin"].as_array_mut() else {
         return Ok(());
     };
@@ -192,26 +191,32 @@ fn fill_prevouts(client: &Client, tx: &mut Value) -> Result<(), Failure> {
     let replies = client
         .send_batch(&requests)
         .map_err(|e| rpc_failure("getrawtransaction", e))?;
-    let mut vouts = HashMap::new();
+    let mut parent_txs = HashMap::new();
     for (parent, reply) in parents.into_iter().zip(replies) {
         let parent_tx: Value = reply
             .ok_or(jsonrpc::Error::WrongBatchResponseSize)
             .and_then(|r| r.result())
             .map_err(|e| rpc_failure("getrawtransaction", e))?;
-        vouts.insert(parent, parent_tx["vout"].clone());
+        parent_txs.insert(parent, parent_tx);
     }
     for vin in vins.iter_mut() {
         // An input left without a prevout fails the analysis.
-        let out = match (
-            vin["txid"].as_str().and_then(|p| vouts.get(p)),
+        let (parent, n) = match (
+            vin["txid"].as_str().and_then(|p| parent_txs.get(p)),
             vin["vout"].as_u64(),
         ) {
-            (Some(vout), Some(n)) => vout[n as usize].clone(),
+            (Some(parent), Some(n)) => (parent, n as usize),
             _ => continue,
         };
+        // An unconfirmed parent gets bitcoind's MEMPOOL_HEIGHT.
+        let height = parent["confirmations"]
+            .as_i64()
+            .map_or(0x7FFF_FFFF, |c| tip - c + 1);
         vin["prevout"] = json!({
-            "value": out["value"],
-            "scriptPubKey": {"hex": out["scriptPubKey"]["hex"]},
+            "generated": parent["vin"][0].get("coinbase").is_some(),
+            "height": height,
+            "value": parent["vout"][n]["value"],
+            "scriptPubKey": parent["vout"][n]["scriptPubKey"],
         });
     }
     Ok(())
