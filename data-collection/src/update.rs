@@ -25,6 +25,8 @@ pub(crate) enum Error {
     Rpc(#[from] Failure),
     #[error("tip {0} has no blocks {REORG_SAFETY_BLOCKS} below it")]
     TipTooLow(i64),
+    #[error("node is in initial block download at height {0}; wait for it to sync")]
+    Syncing(i64),
     #[error("height {0} does not fit in i32")]
     HeightOutOfRange(i64),
     #[error(
@@ -208,6 +210,9 @@ impl RowSink for Tally {
 fn scan(depth: u32, tally: &mut Tally) -> Result<Window, Error> {
     let client = client(RPC_TIMEOUT)?;
     let info: GetBlockchainInfo = call(&client, "getblockchaininfo", json!([]))?;
+    if info.initial_block_download {
+        return Err(Error::Syncing(info.blocks));
+    }
     let (start, end) = heights(info.blocks, depth)?;
 
     let blocks = (end - start + 1) as u64;
