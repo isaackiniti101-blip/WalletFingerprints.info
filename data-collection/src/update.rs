@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use super::analysis::normalize::NormalizedTx;
 use super::analysis::{State, facets};
 use super::lookup::{Failure, call, client};
-use super::{BlockOutcome, Progress, RowSink, analyze_txs, decode_verbose};
+use super::{BlockOutcome, Progress, RowSink, analyze_txs, fetch_prevouts};
 
 const REORG_SAFETY_BLOCKS: i64 = 5;
 
@@ -255,7 +255,7 @@ fn scan_block(
     let (txs, prevouts): (Vec<_>, Vec<_>) = block
         .tx
         .iter()
-        .map(|t| decode_verbose(&t.transaction))
+        .map(|t| fetch_prevouts(&t.transaction))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|reason| Error::Decode {
             hash: hash.clone(),

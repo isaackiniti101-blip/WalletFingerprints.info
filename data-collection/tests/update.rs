@@ -25,7 +25,7 @@ fn update(node: &Regtest, out: &Path, depth: u32, cookie: &Path) -> Output {
 fn non_coinbase_txs(node: &Regtest, from: u32, to: u32) -> u64 {
     (from..=to)
         .map(|height| {
-            let block = node.rpc("getblock", &[json!(node.hash(height)), json!(1)]);
+            let block = node.rpc("getblock", &[json!(node.blockhash(height)), json!(1)]);
             block["tx"].as_array().unwrap().len() as u64 - 1
         })
         .sum()

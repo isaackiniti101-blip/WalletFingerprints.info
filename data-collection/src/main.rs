@@ -161,7 +161,7 @@ fn run() -> Result<(), String> {
 ///
 /// Every input needs `vin[].prevout`.
 fn analyze_verbose(verbose: &VerboseTx, block_height: i32) -> Result<Facets, String> {
-    let (tx, prevouts) = decode_verbose(verbose)?;
+    let (tx, prevouts) = fetch_prevouts(verbose)?;
     if tx.is_coinbase() {
         return Err("coinbase txs have no fingerprint".into());
     }
@@ -172,7 +172,7 @@ fn analyze_verbose(verbose: &VerboseTx, block_height: i32) -> Result<Facets, Str
 /// `verbose`'s tx and the outputs its inputs spend, none for a coinbase.
 ///
 /// Every other tx needs `vin[].prevout` on each input.
-fn decode_verbose(
+fn fetch_prevouts(
     verbose: &VerboseTx,
 ) -> Result<(bitcoin::Transaction, Vec<bitcoin::TxOut>), String> {
     let bytes = hex::decode(&verbose.hex).map_err(|e| format!("tx hex: {e}"))?;

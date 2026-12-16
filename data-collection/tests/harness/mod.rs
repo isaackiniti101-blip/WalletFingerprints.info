@@ -73,7 +73,7 @@ impl Regtest {
     }
 
     /// Hash of the block at `height`.
-    pub fn hash(&self, height: u32) -> String {
+    pub fn blockhash(&self, height: u32) -> String {
         self.rpc("getblockhash", &[json!(height)])
             .as_str()
             .unwrap()
