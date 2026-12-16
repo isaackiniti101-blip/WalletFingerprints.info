@@ -62,10 +62,7 @@ ranked AS (
 )
 
 SELECT json_object(
-    'window', json_object(
-        'start_height', lo, 'end_height', hi, 'blocks', blocks,
-        'end_hash', (SELECT hash FROM blocks WHERE height = hi)
-    ),
+    'window', json_object('start_height', lo, 'end_height', hi, 'blocks', blocks),
     'total', (SELECT sum(n) FROM ranked),
     'unit', 'transactions',
     'note', 'Each record is one fingerprint. Counts are transactions in the window. '
